@@ -1,0 +1,46 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  color-scheme: light;
+}
+
+html,
+body {
+  height: 100%;
+}
+
+body {
+  @apply bg-slate-100 text-slate-800 antialiased;
+}
+
+/* Scrollbar sutil */
+.scroll-thin::-webkit-scrollbar {
+  width: 8px;
+}
+.scroll-thin::-webkit-scrollbar-thumb {
+  @apply bg-slate-300 rounded-full;
+}
+
+/* Estilos de markdown dentro de las respuestas */
+.prose-chat p {
+  @apply my-2 leading-relaxed;
+}
+.prose-chat ul {
+  @apply my-2 list-disc pl-5 space-y-1;
+}
+.prose-chat ol {
+  @apply my-2 list-decimal pl-5 space-y-1;
+}
+.prose-chat strong {
+  @apply font-semibold text-slate-900;
+}
+.prose-chat h1,
+.prose-chat h2,
+.prose-chat h3 {
+  @apply font-semibold text-slate-900 mt-3 mb-1;
+}
+.prose-chat code {
+  @apply bg-slate-100 px-1 py-0.5 rounded text-sm;
+}

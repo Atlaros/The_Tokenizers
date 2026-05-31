@@ -1,0 +1,28 @@
+# Secrets
+.env
+.env.local
+*.key
+*.pem
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+env/
+.ipynb_checkpoints/
+
+# Node / Streamlit
+node_modules/
+.streamlit/secrets.toml
+frontend/.streamlit/secrets.toml
+
+# Datos crudos pesados (no versionar PDFs/leyes en bruto)
+ingest/data/raw/
+*.pdf
+
+# OS / editor
+.DS_Store
+.idea/
+.vscode/
+*.log

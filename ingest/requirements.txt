@@ -1,0 +1,13 @@
+supabase==2.9.1
+requests==2.32.3
+python-dotenv==1.0.1
+pypdf==5.1.0
+# Requerido por pypdf para abrir PDFs encriptados (AES), como los del SIN
+cryptography==44.0.0
+tiktoken==0.8.0
+python-docx==1.1.2
+# OCR de imágenes (requiere el binario tesseract-ocr instalado en el sistema)
+pytesseract==0.3.13
+pillow==11.0.0
+# Scraping dirigido con extracción de contenido limpio
+trafilatura==1.12.2
