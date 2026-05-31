@@ -1,45 +1,182 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
+import type { Session } from "@supabase/supabase-js";
+import { supabase } from "@/lib/supabaseBrowser";
+import { ThemeToggle } from "@/lib/theme";
 
-type Fuente = {
-  titulo?: string;
-  articulo?: string;
-  tipo?: string;
-  fuente?: string;
-  similitud?: number;
-};
+type Fuente = { titulo?: string; articulo?: string; tipo?: string; fuente?: string; similitud?: number };
+type Mensaje = { id?: string; rol: "user" | "assistant"; contenido: string; fuentes?: Fuente[]; dominio?: string; feedback?: "like" | "dislike" | null };
+type Conversacion = { id: string; titulo: string; created_at: string };
 
-type Mensaje = {
-  rol: "user" | "assistant";
-  contenido: string;
-  fuentes?: Fuente[];
-  dominio?: string;
-};
+function formatearFecha(iso: string) {
+  try {
+    return new Intl.DateTimeFormat("es-BO", {
+      day: "2-digit",
+      month: "short",
+      hour: "2-digit",
+      minute: "2-digit",
+    }).format(new Date(iso));
+  } catch {
+    return "";
+  }
+}
+
+function tituloVisible(titulo?: string) {
+  const t = (titulo || "").trim();
+  if (!t || t === "Nueva consulta") return "Consulta sin título";
+  return t;
+}
 
 const DOMINIO_LABEL: Record<string, string> = {
   tributario: "Especialista Tributario",
   auditoria: "Especialista en Auditoría",
   general: "Asistente General",
 };
-
 const CARGANDO = [
   "Identificando tu consulta…",
   "Buscando en la normativa boliviana…",
   "Analizando los artículos relevantes…",
   "Redactando una respuesta fundamentada…",
 ];
-
 const SUGERENCIAS = [
-  "¿Qué es el RAU y a quién aplica?",
-  "Quiero abrir mi empresa agropecuaria en Santa Cruz y sacar un crédito, ayúdame",
+  "¿Qué impuestos debo pagar según mi régimen?",
   "¿Cómo funciona la facturación electrónica en Bolivia?",
   "¿Qué diferencia hay entre el régimen general y el simplificado?",
+  "¿Qué es el RAU y a quién aplica?",
 ];
 
 export default function Page() {
+  const [session, setSession] = useState<Session | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+
+  useEffect(() => {
+    supabase.auth.getSession().then(({ data }) => {
+      setSession(data.session);
+      setAuthReady(true);
+    });
+    const { data: sub } = supabase.auth.onAuthStateChange((_e, s) => setSession(s));
+    return () => sub.subscription.unsubscribe();
+  }, []);
+
+  if (!authReady) {
+    return (
+      <div className="app-shell flex h-screen items-center justify-center t-muted">
+        Cargando…
+      </div>
+    );
+  }
+  if (!session) return <Login />;
+  return <Chat session={session} />;
+}
+
+/* ───────────────────────── Login ───────────────────────── */
+function Login() {
+  const [email, setEmail] = useState("");
+  const [pass, setPass] = useState("");
+  const [modo, setModo] = useState<"login" | "signup">("login");
+  const [msg, setMsg] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  async function submit(e: React.FormEvent) {
+    e.preventDefault();
+    setBusy(true);
+    setMsg(null);
+    try {
+      if (modo === "signup") {
+        const { error } = await supabase.auth.signUp({ email, password: pass });
+        if (error) throw error;
+        setMsg("Cuenta creada. Si pide confirmación, revisa tu correo; si no, ya puedes ingresar.");
+      } else {
+        const { error } = await supabase.auth.signInWithPassword({ email, password: pass });
+        if (error) throw error;
+      }
+    } catch (e) {
+      setMsg(e instanceof Error ? e.message : "Error de autenticación");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function google() {
+    setMsg(null);
+    const { error } = await supabase.auth.signInWithOAuth({
+      provider: "google",
+      options: { redirectTo: typeof window !== "undefined" ? window.location.origin : undefined },
+    });
+    if (error) setMsg(error.message);
+  }
+
+  return (
+    <div className="app-shell relative flex min-h-screen items-center justify-center p-4">
+      <div className="absolute right-4 top-4">
+        <ThemeToggle />
+      </div>
+      <div className="surface-card w-full max-w-md rounded-2xl border p-8">
+        <div className="mb-6 text-center">
+          <div className="glow-brand mx-auto mb-3 flex h-14 w-14 items-center justify-center rounded-2xl bg-gradient-to-br from-brand-500 to-brand-700 text-xl font-bold text-white">
+            AI
+          </div>
+          <h1 className="t-heading text-2xl font-bold">AuditorIA</h1>
+          <p className="t-muted text-sm">Auditor tributario con IA · Bolivia</p>
+        </div>
+
+        <button
+          onClick={google}
+          className="surface-panel mb-4 flex w-full items-center justify-center gap-2 rounded-xl border py-2.5 font-medium t-body transition hover:border-brand-500/50"
+        >
+          <span className="text-lg">G</span> Continuar con Google
+        </button>
+
+        <div className="my-4 flex items-center gap-2 text-xs t-muted">
+          <div className="h-px flex-1 bg-[var(--border)]" /> o con tu correo{" "}
+          <div className="h-px flex-1 bg-[var(--border)]" />
+        </div>
+
+        <form onSubmit={submit} className="space-y-3">
+          <input
+            type="email"
+            required
+            placeholder="tu@correo.com"
+            value={email}
+            onChange={(e) => setEmail(e.target.value)}
+            className="input-field"
+          />
+          <input
+            type="password"
+            required
+            minLength={6}
+            placeholder="Contraseña (mín. 6)"
+            value={pass}
+            onChange={(e) => setPass(e.target.value)}
+            className="input-field"
+          />
+          <button
+            type="submit"
+            disabled={busy}
+            className="w-full rounded-xl bg-gradient-to-r from-brand-600 to-brand-700 py-2.5 font-semibold text-white shadow-glow-sm transition hover:from-brand-500 hover:to-brand-600 disabled:opacity-50"
+          >
+            {busy ? "…" : modo === "login" ? "Ingresar" : "Crear cuenta"}
+          </button>
+        </form>
+
+        {msg && <p className="mt-3 text-center text-sm t-muted">{msg}</p>}
+
+        <button
+          onClick={() => setModo(modo === "login" ? "signup" : "login")}
+          className="t-link mt-4 w-full text-center text-sm hover:underline"
+        >
+          {modo === "login" ? "¿No tienes cuenta? Crear una" : "¿Ya tienes cuenta? Ingresar"}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+/* ───────────────────────── Chat ───────────────────────── */
+function Chat({ session }: { session: Session }) {
   const [mensajes, setMensajes] = useState<Mensaje[]>([]);
   const [input, setInput] = useState("");
   const [cargando, setCargando] = useState(false);
@@ -48,12 +185,33 @@ export default function Page() {
   const [error, setError] = useState<string | null>(null);
   const [doc, setDoc] = useState<{ nombre: string; texto: string } | null>(null);
   const [subiendo, setSubiendo] = useState(false);
+  const [modo, setModo] = useState<"inicio" | "rapida">("inicio");
+  const [convs, setConvs] = useState<Conversacion[]>([]);
+  const [sidebar, setSidebar] = useState(true);
+  const [eliminandoId, setEliminandoId] = useState<string | null>(null);
+  const eliminandoRef = useRef(new Set<string>());
   const scrollRef = useRef<HTMLDivElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
 
+  const token = session.access_token;
+  const authHeaders = useCallback(
+    () => ({ "Content-Type": "application/json", Authorization: `Bearer ${token}` }),
+    [token]
+  );
+
+  const cargarHistorial = useCallback(async () => {
+    try {
+      const r = await fetch("/api/history", { headers: { Authorization: `Bearer ${token}` } });
+      const data = await r.json();
+      if (r.ok) setConvs(data.conversaciones || []);
+    } catch {
+      /* silencioso */
+    }
+  }, [token]);
+
   useEffect(() => {
-    setConvId(localStorage.getItem("auditoria_conv_id"));
-  }, []);
+    cargarHistorial();
+  }, [cargarHistorial]);
 
   useEffect(() => {
     scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: "smooth" });
@@ -65,13 +223,59 @@ export default function Page() {
     return () => clearInterval(t);
   }, [cargando]);
 
+  async function abrirConversacion(id: string) {
+    setError(null);
+    setModo("inicio");
+    try {
+      const r = await fetch(`/api/history?conv=${id}`, { headers: { Authorization: `Bearer ${token}` } });
+      const data = await r.json();
+      if (!r.ok) throw new Error(data?.error || "No se pudo abrir");
+      setConvId(id);
+      setMensajes(
+        (data.mensajes || [])
+          .filter((m: { rol: string }) => m.rol !== "system")
+          .map((m: { id: string; rol: string; contenido: string; fuentes?: Fuente[]; feedback?: "like" | "dislike" | null }) => ({
+            id: m.id,
+            rol: m.rol === "assistant" ? "assistant" : "user",
+            contenido: m.contenido,
+            fuentes: m.fuentes || [],
+            feedback: m.feedback || null,
+          }))
+      );
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Error al abrir la conversación.");
+    }
+  }
+
+  async function handleFeedback(messageId: string, feedback: "like" | "dislike" | null) {
+    setMensajes((prev) =>
+      prev.map((msg) => (msg.id === messageId ? { ...msg, feedback } : msg))
+    );
+    try {
+      const r = await fetch("/api/feedback", {
+        method: "POST",
+        headers: authHeaders(),
+        body: JSON.stringify({ messageId, feedback }),
+      });
+      if (!r.ok) {
+        throw new Error("No se pudo guardar el feedback");
+      }
+    } catch (e) {
+      console.error("Error al guardar feedback:", e);
+    }
+  }
+
   async function subirArchivo(file: File) {
     setError(null);
     setSubiendo(true);
     try {
       const fd = new FormData();
       fd.append("file", file);
-      const r = await fetch("/api/extract", { method: "POST", body: fd });
+      const r = await fetch("/api/extract", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}` },
+        body: fd,
+      });
       const data = await r.json();
       if (!r.ok) throw new Error(data?.error || "No se pudo procesar el archivo");
       setDoc({ nombre: data.nombre, texto: data.texto });
@@ -99,7 +303,7 @@ export default function Page() {
     try {
       const r = await fetch("/api/chat", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: authHeaders(),
         body: JSON.stringify({
           mensaje: pregunta || "Analiza este documento, por favor",
           conversacion_id: convId,
@@ -109,19 +313,36 @@ export default function Page() {
       });
       const data = await r.json();
       if (!r.ok) throw new Error(data?.error || "Error del servidor");
-      if (data.conversacion_id) {
-        setConvId(data.conversacion_id);
-        localStorage.setItem("auditoria_conv_id", data.conversacion_id);
-      }
-      setMensajes((m) => [
-        ...m,
-        {
+      const esNueva = !convId;
+      if (data.conversacion_id) setConvId(data.conversacion_id);
+      setMensajes((m) => {
+        const updated = [...m];
+        const userMsgIndex = updated.length - 1;
+        if (userMsgIndex >= 0 && data.user_message_id) {
+          updated[userMsgIndex] = {
+            ...updated[userMsgIndex],
+            id: data.user_message_id,
+          };
+        }
+        updated.push({
+          id: data.assistant_message_id,
           rol: "assistant",
           contenido: data.respuesta || "Sin respuesta.",
           fuentes: data.fuentes || [],
           dominio: data.dominio,
-        },
-      ]);
+          feedback: null,
+        });
+        return updated;
+      });
+      if (esNueva && data.conversacion_id) {
+        const titulo = data.titulo || pregunta.slice(0, 55);
+        setConvs((prev) => [
+          { id: data.conversacion_id, titulo, created_at: new Date().toISOString() },
+          ...prev.filter((c) => c.id !== data.conversacion_id),
+        ]);
+      } else if (esNueva) {
+        cargarHistorial();
+      }
     } catch (e) {
       setError(e instanceof Error ? e.message : "No se pudo conectar con el agente.");
     } finally {
@@ -133,175 +354,305 @@ export default function Page() {
     setMensajes([]);
     setConvId(null);
     setError(null);
-    localStorage.removeItem("auditoria_conv_id");
+    setModo("inicio");
+    setDoc(null);
+  }
+
+  async function eliminarConversacion(id: string) {
+    if (eliminandoRef.current.has(id)) return;
+
+    const titulo = tituloVisible(convs.find((c) => c.id === id)?.titulo);
+    if (!confirm(`¿Eliminar "${titulo}" del historial? Esta acción no se puede deshacer.`)) {
+      return;
+    }
+
+    eliminandoRef.current.add(id);
+    setError(null);
+    setEliminandoId(id);
+
+    const eraActiva = convId === id;
+    setConvs((prev) => prev.filter((c) => c.id !== id));
+    if (eraActiva) nuevaConversacion();
+
+    try {
+      const r = await fetch(`/api/history?conv=${id}`, {
+        method: "DELETE",
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const data = await r.json().catch(() => ({}));
+      if (!r.ok && r.status !== 404) {
+        await cargarHistorial();
+        throw new Error(data?.error || "No se pudo eliminar");
+      }
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Error al eliminar la conversación.");
+    } finally {
+      eliminandoRef.current.delete(id);
+      setEliminandoId(null);
+    }
   }
 
   return (
-    <div className="flex h-screen flex-col">
-      {/* Header */}
-      <header className="border-b border-slate-200 bg-white">
-        <div className="mx-auto flex max-w-3xl items-center justify-between px-4 py-3">
-          <div className="flex items-center gap-3">
-            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-brand-700 text-lg font-bold text-white shadow-sm">
-              AI
-            </div>
-            <div>
-              <h1 className="text-lg font-bold leading-tight text-brand-900">AuditorIA</h1>
-              <p className="text-xs text-slate-500">
-                Auditor tributario con IA · Bolivia
-              </p>
-            </div>
+    <div className="app-shell flex h-screen">
+      {/* Sidebar historial */}
+      {sidebar && (
+        <aside className="surface-panel flex w-64 flex-col border-r">
+          <div className="border-b border-theme p-3">
+            <button
+              onClick={nuevaConversacion}
+              className="w-full rounded-lg bg-gradient-to-r from-brand-600 to-brand-700 py-2 text-sm font-semibold text-white shadow-glow-sm transition hover:from-brand-500 hover:to-brand-600"
+            >
+              + Nueva consulta
+            </button>
           </div>
-          <button
-            onClick={nuevaConversacion}
-            className="rounded-lg border border-slate-200 px-3 py-1.5 text-sm font-medium text-slate-600 transition hover:bg-slate-50"
-          >
-            Nueva consulta
-          </button>
-        </div>
-      </header>
+          <div className="scroll-thin flex-1 overflow-y-auto p-2">
+            <p className="px-2 py-1 text-xs font-medium uppercase tracking-wide t-muted">
+              Historial
+            </p>
+            {convs.length === 0 && (
+              <p className="px-2 py-2 text-sm t-muted">Aún no tienes conversaciones.</p>
+            )}
+            {convs.map((c) => (
+              <div
+                key={c.id}
+                className={`mt-1 flex items-stretch gap-0.5 rounded-lg ${
+                  c.id === convId ? "history-item-active" : ""
+                }`}
+              >
+                <button
+                  onClick={() => abrirConversacion(c.id)}
+                  disabled={eliminandoId === c.id}
+                  className="history-item min-w-0 flex-1 rounded-lg px-2 py-2 text-left text-sm transition disabled:opacity-50"
+                  title={tituloVisible(c.titulo)}
+                >
+                  <span className="block truncate">💬 {tituloVisible(c.titulo)}</span>
+                  <span className="mt-0.5 block truncate text-[11px] opacity-70">
+                    {formatearFecha(c.created_at)}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    void eliminarConversacion(c.id);
+                  }}
+                  disabled={eliminandoId === c.id}
+                  className="btn-ghost rounded-lg px-2 text-sm opacity-50 transition hover:text-red-400 hover:opacity-100 disabled:opacity-30"
+                  title="Eliminar conversación"
+                  aria-label={`Eliminar ${tituloVisible(c.titulo)}`}
+                >
+                  {eliminandoId === c.id ? "…" : "✕"}
+                </button>
+              </div>
+            ))}
+          </div>
+          <div className="border-t border-theme p-3">
+            <p className="mb-1 truncate text-xs t-muted">{session.user.email}</p>
+            <button
+              onClick={() => supabase.auth.signOut()}
+              className="btn-ghost text-sm"
+            >
+              Cerrar sesión
+            </button>
+          </div>
+        </aside>
+      )}
 
-      {/* Mensajes */}
-      <main ref={scrollRef} className="scroll-thin flex-1 overflow-y-auto">
-        <div className="mx-auto max-w-3xl px-4 py-6">
-          {mensajes.length === 0 && !cargando && (
-            <div className="animate-fade-up pt-6 text-center">
-              <div className="mx-auto mb-4 flex h-16 w-16 items-center justify-center rounded-2xl bg-brand-700 text-2xl font-bold text-white shadow-md">
+      {/* Panel principal */}
+      <div className="flex flex-1 flex-col">
+        <header className="surface-panel border-b">
+          <div className="flex items-center justify-between px-4 py-3">
+            <div className="flex items-center gap-2">
+              <button
+                onClick={() => setSidebar((s) => !s)}
+                className="btn-ghost p-1.5"
+                title="Mostrar/ocultar historial"
+              >
+                ☰
+              </button>
+              <div className="glow-brand flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-brand-500 to-brand-700 font-bold text-white">
                 AI
               </div>
-              <h2 className="text-2xl font-bold text-brand-900">
-                Hola, soy AuditorIA 👋
-              </h2>
-              <p className="mx-auto mt-2 max-w-md text-slate-500">
-                Tu auditor tributario con IA. Pregúntame sobre impuestos, regímenes,
-                facturación o auditoría en Bolivia, o cuéntame tu caso para una
-                asesoría.
-              </p>
-              <div className="mx-auto mt-6 grid max-w-xl grid-cols-1 gap-2 sm:grid-cols-2">
-                {SUGERENCIAS.map((s) => (
-                  <button
-                    key={s}
-                    onClick={() => enviar(s)}
-                    className="rounded-xl border border-slate-200 bg-white p-3 text-left text-sm text-slate-700 shadow-sm transition hover:border-brand-600 hover:bg-brand-50"
-                  >
-                    {s}
-                  </button>
-                ))}
+              <div>
+                <h1 className="t-heading font-bold leading-tight">AuditorIA</h1>
+                <p className="t-muted text-xs">Auditor tributario con IA · Bolivia</p>
               </div>
             </div>
-          )}
-
-          <div className="space-y-5">
-            {mensajes.map((m, i) => (
-              <MensajeBurbuja key={i} m={m} />
-            ))}
-
-            {cargando && (
-              <div className="animate-fade-up flex items-center gap-2 text-sm text-slate-500">
-                <span className="flex gap-1">
-                  <span className="h-2 w-2 animate-bounce rounded-full bg-brand-600 [animation-delay:-0.3s]" />
-                  <span className="h-2 w-2 animate-bounce rounded-full bg-brand-600 [animation-delay:-0.15s]" />
-                  <span className="h-2 w-2 animate-bounce rounded-full bg-brand-600" />
-                </span>
-                {CARGANDO[cargaIdx]}
-              </div>
-            )}
-
-            {error && (
-              <div className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
-                ⚠️ {error}
-              </div>
-            )}
+            <ThemeToggle />
           </div>
-        </div>
-      </main>
+        </header>
 
-      {/* Input */}
-      <footer className="border-t border-slate-200 bg-white">
-        <div className="mx-auto max-w-3xl px-4 py-3">
-          {(doc || subiendo) && (
-            <div className="mb-2 flex items-center gap-2 rounded-lg border border-brand-100 bg-brand-50 px-3 py-2 text-sm text-brand-800">
-              {subiendo ? (
-                <span className="flex items-center gap-2">
-                  <span className="h-3 w-3 animate-spin rounded-full border-2 border-brand-300 border-t-brand-700" />
-                  Procesando documento…
-                </span>
-              ) : (
-                <>
-                  <span>📎</span>
-                  <span className="flex-1 truncate font-medium">{doc?.nombre}</span>
-                  <button
-                    onClick={() => setDoc(null)}
-                    className="text-brand-600 hover:text-brand-900"
-                    aria-label="Quitar adjunto"
-                  >
-                    ✕
-                  </button>
-                </>
+        <main ref={scrollRef} className="scroll-thin flex-1 overflow-y-auto">
+          <div className="mx-auto max-w-3xl px-4 py-6">
+            {mensajes.length === 0 && !cargando && (
+              <div className="animate-fade-up pt-6 text-center">
+                <div className="glow-brand mx-auto mb-4 flex h-16 w-16 items-center justify-center rounded-2xl bg-gradient-to-br from-brand-500 to-brand-700 text-2xl font-bold text-white">
+                  AI
+                </div>
+                <h2 className="t-heading text-2xl font-bold">Hola, soy AuditorIA 👋</h2>
+                <p className="mx-auto mt-2 max-w-md t-muted">
+                  Tu auditor tributario con IA para Bolivia. ¿En qué te ayudo hoy?
+                </p>
+                {modo === "inicio" ? (
+                  <div className="mx-auto mt-6 grid max-w-xl grid-cols-1 gap-3 sm:grid-cols-2">
+                    <button
+                      onClick={() => setModo("rapida")}
+                      className="surface-card rounded-2xl border p-5 text-left transition hover:border-brand-500/50 hover:shadow-glow-sm"
+                    >
+                      <div className="text-2xl">📋</div>
+                      <h3 className="t-heading mt-2 font-semibold">Consulta rápida</h3>
+                      <p className="mt-1 text-sm t-muted">
+                        Dudas tributarias, requisitos, trámites y normativa.
+                      </p>
+                    </button>
+                    <button
+                      onClick={() =>
+                        enviar(
+                          "Quiero una asesoría/auditoría de mi empresa. Guíame paso a paso: pregúntame primero los datos que necesites (personales, de la empresa, contables) sin asumir mi régimen."
+                        )
+                      }
+                      className="surface-card rounded-2xl border p-5 text-left transition hover:border-accent-500/40 hover:shadow-glow-sm"
+                    >
+                      <div className="text-2xl">🔍</div>
+                      <h3 className="t-heading mt-2 font-semibold">
+                        Asesoría / Auditoría de mi empresa
+                      </h3>
+                      <p className="mt-1 text-sm t-muted">
+                        Análisis profundo de tu situación, sin asumir tu régimen.
+                      </p>
+                    </button>
+                  </div>
+                ) : (
+                  <div className="mx-auto mt-6 max-w-xl">
+                    <p className="mb-2 text-sm font-medium t-muted">Ejemplos:</p>
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                      {SUGERENCIAS.map((s) => (
+                        <button
+                          key={s}
+                          onClick={() => enviar(s)}
+                          className="surface-card hover-heading rounded-xl border p-3 text-left text-sm t-body transition hover:border-brand-500/50"
+                        >
+                          {s}
+                        </button>
+                      ))}
+                    </div>
+                    <button
+                      onClick={() => setModo("inicio")}
+                      className="mt-3 text-sm t-muted hover-muted transition"
+                    >
+                      ← Volver
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+
+            <div className="space-y-5">
+              {mensajes.map((m, i) => (
+                <MensajeBurbuja key={i} m={m} onFeedback={handleFeedback} />
+              ))}
+              {cargando && (
+                <div className="animate-fade-up flex items-center gap-2 text-sm t-muted">
+                  <span className="flex gap-1">
+                    <span className="h-2 w-2 animate-bounce rounded-full bg-brand-400 [animation-delay:-0.3s]" />
+                    <span className="h-2 w-2 animate-bounce rounded-full bg-brand-400 [animation-delay:-0.15s]" />
+                    <span className="h-2 w-2 animate-bounce rounded-full bg-brand-400" />
+                  </span>
+                  {CARGANDO[cargaIdx]}
+                </div>
+              )}
+              {error && (
+                <div className="error-box">
+                  ⚠️ {error}
+                </div>
               )}
             </div>
-          )}
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              enviar(input);
-            }}
-            className="flex items-end gap-2 rounded-2xl border border-slate-200 bg-slate-50 p-2 focus-within:border-brand-600 focus-within:bg-white"
-          >
-            <input
-              ref={fileRef}
-              type="file"
-              accept=".pdf,.docx,.xlsx,.xls,.csv,.txt,.md,image/*"
-              className="hidden"
-              onChange={(e) => {
-                const f = e.target.files?.[0];
-                if (f) subirArchivo(f);
+          </div>
+        </main>
+
+        <footer className="surface-panel border-t">
+          <div className="mx-auto max-w-3xl px-4 py-3">
+            {(doc || subiendo) && (
+              <div className="doc-preview mb-2 flex items-center gap-2">
+                {subiendo ? (
+                  <span className="flex items-center gap-2">
+                    <span className="h-3 w-3 animate-spin rounded-full border-2 border-brand-400/40 border-t-brand-600" />
+                    Procesando documento…
+                  </span>
+                ) : (
+                  <>
+                    <span>📎</span>
+                    <span className="flex-1 truncate font-medium">{doc?.nombre}</span>
+                    <button onClick={() => setDoc(null)} className="t-link hover:opacity-80">
+                      ✕
+                    </button>
+                  </>
+                )}
+              </div>
+            )}
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                enviar(input);
               }}
-            />
-            <button
-              type="button"
-              onClick={() => fileRef.current?.click()}
-              disabled={subiendo || cargando}
-              title="Adjuntar PDF, Word, Excel o imagen"
-              className="rounded-xl border border-slate-200 px-3 py-2 text-lg text-slate-500 transition hover:border-brand-600 hover:text-brand-700 disabled:opacity-40"
+              className="chat-input-bar flex items-end gap-2"
             >
-              📎
-            </button>
-            <textarea
-              value={input}
-              onChange={(e) => setInput(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" && !e.shiftKey) {
-                  e.preventDefault();
-                  enviar(input);
-                }
-              }}
-              rows={1}
-              placeholder="Escribe tu consulta o adjunta un documento…"
-              className="max-h-40 flex-1 resize-none bg-transparent px-2 py-1.5 text-slate-800 outline-none placeholder:text-slate-400"
-            />
-            <button
-              type="submit"
-              disabled={cargando || subiendo || (!input.trim() && !doc)}
-              className="rounded-xl bg-brand-700 px-4 py-2 text-sm font-semibold text-white transition hover:bg-brand-800 disabled:cursor-not-allowed disabled:opacity-40"
-            >
-              Enviar
-            </button>
-          </form>
-          <p className="mt-2 text-center text-xs text-slate-400">
-            Información orientativa. No sustituye la asesoría de un profesional habilitado.
-          </p>
-        </div>
-      </footer>
+              <input
+                ref={fileRef}
+                type="file"
+                accept=".pdf,.docx,.xlsx,.xls,.csv,.txt,.md,image/*"
+                className="hidden"
+                onChange={(e) => {
+                  const f = e.target.files?.[0];
+                  if (f) subirArchivo(f);
+                }}
+              />
+              <button
+                type="button"
+                onClick={() => fileRef.current?.click()}
+                disabled={subiendo || cargando}
+                title="Adjuntar PDF, Word, Excel o imagen"
+                className="btn-ghost rounded-xl border border-theme px-3 py-2 text-lg disabled:opacity-40"
+              >
+                📎
+              </button>
+              <textarea
+                value={input}
+                onChange={(e) => setInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && !e.shiftKey) {
+                    e.preventDefault();
+                    enviar(input);
+                  }
+                }}
+                rows={1}
+                placeholder="Escribe tu consulta o adjunta un documento…"
+                className="input-textarea max-h-40 flex-1 resize-none bg-transparent px-2 py-1.5 outline-none"
+              />
+              <button
+                type="submit"
+                disabled={cargando || subiendo || (!input.trim() && !doc)}
+                className="rounded-xl bg-gradient-to-r from-brand-600 to-brand-700 px-4 py-2 text-sm font-semibold text-white shadow-glow-sm transition hover:from-brand-500 hover:to-brand-600 disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                Enviar
+              </button>
+            </form>
+            <p className="mt-2 text-center text-xs t-muted">
+              Información orientativa. No sustituye la asesoría de un profesional habilitado.
+            </p>
+          </div>
+        </footer>
+      </div>
     </div>
   );
 }
 
-function MensajeBurbuja({ m }: { m: Mensaje }) {
+function MensajeBurbuja({ m, onFeedback }: { m: Mensaje; onFeedback?: (id: string, fb: "like" | "dislike" | null) => void }) {
   if (m.rol === "user") {
     return (
       <div className="animate-fade-up flex justify-end">
-        <div className="max-w-[85%] rounded-2xl rounded-br-sm bg-brand-700 px-4 py-2.5 text-white shadow-sm">
+        <div className="max-w-[85%] whitespace-pre-wrap rounded-2xl rounded-br-sm bg-gradient-to-br from-brand-600 to-brand-700 px-4 py-2.5 text-white shadow-glow-sm">
           {m.contenido}
         </div>
       </div>
@@ -309,32 +660,74 @@ function MensajeBurbuja({ m }: { m: Mensaje }) {
   }
   return (
     <div className="animate-fade-up flex justify-start">
-      <div className="max-w-[90%] rounded-2xl rounded-bl-sm border border-slate-200 bg-white px-4 py-3 shadow-sm">
+      <div className="surface-card max-w-[90%] rounded-2xl rounded-bl-sm border px-4 py-3">
         {m.dominio && (
-          <span className="mb-2 inline-flex items-center gap-1 rounded-full bg-accent-500/10 px-2 py-0.5 text-xs font-medium text-accent-600">
+          <span className="mb-2 inline-flex items-center gap-1 rounded-full bg-accent-500/15 px-2 py-0.5 text-xs font-medium text-accent-400">
             ● {DOMINIO_LABEL[m.dominio] || "AuditorIA"}
           </span>
         )}
-        <div className="prose-chat text-slate-800">
+        <div className="prose-chat">
           <ReactMarkdown remarkPlugins={[remarkGfm]}>{m.contenido}</ReactMarkdown>
         </div>
         {m.fuentes && m.fuentes.length > 0 && (
-          <details className="mt-3 rounded-lg bg-slate-50 px-3 py-2 text-sm">
-            <summary className="cursor-pointer font-medium text-slate-600">
-              📚 Fuentes citadas ({m.fuentes.length})
+          <details className="details-sources mt-3">
+            <summary className="cursor-pointer font-medium t-muted">
+              📚 Normativa consultada
             </summary>
-            <ul className="mt-2 space-y-1.5">
-              {m.fuentes.map((f, i) => (
-                <li key={i} className="text-slate-600">
-                  <span className="font-medium text-slate-800">[{i + 1}]</span>{" "}
-                  {f.titulo} · {f.tipo} {f.articulo}
-                  {typeof f.similitud === "number" && (
-                    <span className="text-slate-400"> · {(f.similitud * 100).toFixed(0)}%</span>
-                  )}
-                </li>
-              ))}
+            <ul className="mt-2 space-y-1">
+              {Object.entries(
+                (m.fuentes || []).reduce((acc, f) => {
+                  if (f.titulo) {
+                    if (!acc[f.titulo]) acc[f.titulo] = new Set<string>();
+                    if (f.articulo) acc[f.titulo].add(f.articulo);
+                  }
+                  return acc;
+                }, {} as Record<string, Set<string>>)
+              ).map(([titulo, articulos], i) => {
+                const arts = Array.from(articulos).filter((a) => !a.startsWith("chunk-"));
+                const suffix = arts.length > 0 ? ` (${arts.join(", ")})` : "";
+                return (
+                  <li key={i} className="t-muted">
+                    • {titulo}{suffix}
+                  </li>
+                );
+              })}
             </ul>
           </details>
+        )}
+        {m.rol === "assistant" && m.id && onFeedback && (
+          <div className="mt-3 flex items-center gap-2 border-t border-theme pt-2.5">
+            <button
+              type="button"
+              id={`like-btn-${m.id}`}
+              onClick={() => onFeedback(m.id!, m.feedback === "like" ? null : "like")}
+              className={`flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs transition duration-200 ${
+                m.feedback === "like"
+                  ? "bg-brand-500/20 text-brand-400 font-semibold border border-brand-500/30"
+                  : "bg-transparent text-muted hover:bg-theme border border-transparent hover:border-theme"
+              }`}
+              title="Esta respuesta fue útil"
+              aria-label="Me sirve"
+            >
+              <span>👍</span>
+              <span>Útil</span>
+            </button>
+            <button
+              type="button"
+              id={`dislike-btn-${m.id}`}
+              onClick={() => onFeedback(m.id!, m.feedback === "dislike" ? null : "dislike")}
+              className={`flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs transition duration-200 ${
+                m.feedback === "dislike"
+                  ? "bg-red-500/20 text-red-400 font-semibold border border-red-500/30"
+                  : "bg-transparent text-muted hover:bg-theme border border-transparent hover:border-theme"
+              }`}
+              title="Esta respuesta no fue útil"
+              aria-label="No me sirve"
+            >
+              <span>👎</span>
+              <span>No útil</span>
+            </button>
+          </div>
         )}
       </div>
     </div>

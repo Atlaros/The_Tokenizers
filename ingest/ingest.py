@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import sys
 import time
 from pathlib import Path
@@ -23,6 +24,7 @@ from typing import Iterable
 
 import requests
 import tiktoken
+
 from dotenv import load_dotenv
 from pypdf import PdfReader
 from supabase import Client, create_client
@@ -44,6 +46,21 @@ EMBED_URL = (
 )
 
 _tokenizer = tiktoken.get_encoding("cl100k_base")
+
+
+def detectar_articulo(texto: str, default: str) -> str:
+    """Busca patrones de artículos en el texto (ej. Art. 12, Artículo 45, Articulo 4)."""
+    patron = r'(?i)\b(art(?:ículo|iculo|\.)\s*\d+(?:\s*(?:bis|ter|quater|[a-zA-Z]\b))?)'
+    match = re.search(patron, texto)
+    if match:
+        limpio = re.sub(r'\s+', ' ', match.group(1)).strip()
+        if limpio.lower().startswith("art."):
+            return "Art. " + limpio[4:].strip()
+        elif limpio.lower().startswith("artículo") or limpio.lower().startswith("articulo"):
+            prefijo_len = len("artículo") if limpio.lower().startswith("artículo") else len("articulo")
+            return "Art. " + limpio[prefijo_len:].strip()
+        return limpio
+    return default
 
 
 def _require_env() -> None:
@@ -195,7 +212,8 @@ def ingestar_texto(
     filas: list[dict] = []
     for i, chunk in enumerate(chunks):
         vector = embed(chunk)
-        meta = {"indice": i}
+        articulo_detectado = detectar_articulo(chunk, f"chunk-{i}")
+        meta = {"indice": i, "articulo_detectado": articulo_detectado}
         if extra_meta:
             meta.update(extra_meta)
         filas.append(
@@ -203,7 +221,7 @@ def ingestar_texto(
                 "titulo": titulo,
                 "fuente": fuente,
                 "tipo": tipo,
-                "articulo": f"chunk-{i}",
+                "articulo": articulo_detectado,
                 "contenido": chunk,
                 "embedding": vector,
                 "metadata": meta,

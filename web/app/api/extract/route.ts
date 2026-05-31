@@ -1,4 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
+import { getUser } from "@/lib/auth";
+import { logRequest } from "@/lib/logger";
 
 // Procesa archivos en el servidor (seguro): PDF, Word, Excel e imágenes.
 // Devuelve el texto extraído para adjuntarlo como contexto del agente.
@@ -46,24 +48,44 @@ async function extraerImagen(buf: Buffer, mime: string): Promise<string> {
 }
 
 export async function POST(req: NextRequest) {
+  const startTime = Date.now();
+  let status = 200;
+  let userEmail = "";
   let file: File | null = null;
-  try {
-    const form = await req.formData();
-    file = form.get("file") as File | null;
-  } catch {
-    return NextResponse.json({ error: "No se pudo leer el archivo" }, { status: 400 });
-  }
-  if (!file) return NextResponse.json({ error: "No se adjuntó archivo" }, { status: 400 });
-  if (file.size > 15 * 1024 * 1024) {
-    return NextResponse.json({ error: "El archivo supera 15 MB" }, { status: 413 });
-  }
-
-  const nombre = file.name || "archivo";
-  const ext = nombre.toLowerCase().split(".").pop() || "";
-  const mime = file.type || "";
-  const buf = Buffer.from(await file.arrayBuffer());
+  let nombre = "";
+  let ext = "";
+  let size = 0;
 
   try {
+    const user = await getUser(req);
+    if (user) {
+      userEmail = user.email || "";
+    }
+
+    try {
+      const form = await req.formData();
+      file = form.get("file") as File | null;
+    } catch {
+      status = 400;
+      return NextResponse.json({ error: "No se pudo leer el archivo" }, { status: 400 });
+    }
+    if (!file) {
+      status = 400;
+      return NextResponse.json({ error: "No se adjuntó archivo" }, { status: 400 });
+    }
+
+    nombre = file.name || "archivo";
+    ext = nombre.toLowerCase().split(".").pop() || "";
+    size = file.size;
+
+    if (file.size > 15 * 1024 * 1024) {
+      status = 413;
+      return NextResponse.json({ error: "El archivo supera 15 MB" }, { status: 413 });
+    }
+
+    const mime = file.type || "";
+    const buf = Buffer.from(await file.arrayBuffer());
+
     let texto = "";
     if (ext === "pdf" || mime === "application/pdf") {
       const pdf = (await import("pdf-parse/lib/pdf-parse.js")).default;
@@ -82,6 +104,7 @@ export async function POST(req: NextRequest) {
     } else if (["txt", "md"].includes(ext) || mime.startsWith("text/")) {
       texto = buf.toString("utf-8");
     } else {
+      status = 415;
       return NextResponse.json(
         { error: `Formato no soportado: .${ext}. Usa PDF, Word, Excel, imagen o texto.` },
         { status: 415 }
@@ -90,16 +113,26 @@ export async function POST(req: NextRequest) {
 
     texto = recortar(texto);
     if (!texto) {
+      status = 422;
       return NextResponse.json(
         { error: "No se pudo extraer texto (¿documento vacío o imagen ilegible?)" },
         { status: 422 }
       );
     }
+    status = 200;
     return NextResponse.json({ nombre, tipo: ext, texto });
   } catch (e: unknown) {
+    status = 500;
     return NextResponse.json(
       { error: "Error al procesar el archivo", detail: String(e) },
       { status: 500 }
     );
+  } finally {
+    logRequest("/api/extract", "POST", status, startTime, {
+      email: userEmail,
+      archivo_nombre: nombre,
+      archivo_extension: ext,
+      archivo_tamano: size,
+    });
   }
 }

@@ -21,6 +21,9 @@ frontend/.streamlit/secrets.toml
 ingest/data/raw/
 *.pdf
 
+# Backups locales
+*.backup.json
+
 # OS / editor
 .DS_Store
 .idea/
