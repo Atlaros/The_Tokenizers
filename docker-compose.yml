@@ -1,7 +1,10 @@
-# n8n estable para AuditorIA (no usar docker run --rm -it en producción local)
+# n8n estable para AuditorIA (no usar docker run --rm -it en producción local).
+# Tras importar: n8n update:workflow --id=51vlIWYaWRvEl30F --active=true && docker restart auditoria-n8n
+# URL producción: http://localhost:5678/webhook/51vlIWYaWRvEl30F/webhook/auditoria
 services:
   n8n:
-    image: n8nio/n8n:latest
+    # 1.97.x: activar workflow = registrar webhook (en 2.x publish/active suele fallar vía CLI)
+    image: n8nio/n8n:1.97.1
     container_name: auditoria-n8n
     restart: unless-stopped
     ports:

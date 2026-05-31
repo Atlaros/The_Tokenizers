@@ -355,7 +355,10 @@ function Chat({ session }: { session: Session }) {
         }),
       });
       const data = await r.json();
-      if (!r.ok) throw new Error(data?.error || "Error del servidor");
+      if (!r.ok) {
+        const msg = data?.detail ? `${data.error}: ${data.detail}` : data?.error || "Error del servidor";
+        throw new Error(msg);
+      }
       const esNueva = !convId;
       if (data.conversacion_id) setConvId(data.conversacion_id);
       setMensajes((m) => {

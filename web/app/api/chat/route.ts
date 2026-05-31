@@ -5,12 +5,24 @@ import { adjuntarDocumentosAlMensaje, type DocumentoAdjunto } from "@/lib/docume
 
 export const runtime = "nodejs";
 
+const WORKFLOW_ID = "51vlIWYaWRvEl30F";
+
+/** n8n 1.97 registra la URL con el ID del workflow; corrige el path corto si quedó en el entorno. */
+function getN8nWebhookUrl(): string | undefined {
+  const raw = process.env.N8N_WEBHOOK_URL?.trim();
+  if (!raw) return undefined;
+  if (/\/webhook\/auditoria\/?$/i.test(raw) && !raw.includes(WORKFLOW_ID)) {
+    return raw.replace(/\/webhook\/auditoria\/?$/i, `/webhook/${WORKFLOW_ID}/webhook/auditoria`);
+  }
+  return raw;
+}
+
 // Proxy seguro: el navegador llama a /api/chat (mismo origen) y este
 // servidor reenvía a n8n con el secreto. Así la URL y el secreto NUNCA
 // llegan al cliente y se evitan problemas de CORS.
 export async function POST(req: NextRequest) {
   const startTime = Date.now();
-  const url = process.env.N8N_WEBHOOK_URL;
+  const url = getN8nWebhookUrl();
   const secret = process.env.N8N_SHARED_SECRET;
   let status = 200;
   let userEmail = "";
@@ -78,8 +90,8 @@ export async function POST(req: NextRequest) {
         "x-auditoria-secret": secret,
       },
       body: JSON.stringify({ cliente_id: clienteId, mensaje, conversacion_id: conversacionId, secret }),
-      // El pipeline (embeddings + RAG + 2x LLM) puede tardar varios segundos
-      signal: AbortSignal.timeout(60000),
+      // PDF + RAG + 2–3 LLM pueden superar 60 s; alinear con EXECUTIONS_TIMEOUT de n8n
+      signal: AbortSignal.timeout(180000),
     });
 
     if (!r.ok) {
@@ -87,17 +99,39 @@ export async function POST(req: NextRequest) {
       status = r.status === 404 ? 503 : 502;
       const hint404 =
         r.status === 404
-          ? "El webhook de n8n no está registrado. Abre n8n → workflow AuditorIA → Publish/Activar. URL esperada: http://localhost:5678/webhook/auditoria (no webhook-test). Reinicia n8n si cambiaste el workflow."
+          ? "El webhook de n8n no está registrado o la URL en N8N_WEBHOOK_URL es incorrecta. En n8n: workflow AuditorIA activo → nodo Webhook → copiar Production URL (suele ser http://localhost:5678/webhook/51vlIWYaWRvEl30F/webhook/auditoria). Un solo contenedor en el puerto 5678."
           : undefined;
       return NextResponse.json(
         {
           error: `El orquestador respondió ${r.status}`,
           detail: hint404 || detail,
+          webhook_url: url,
         },
         { status }
       );
     }
-    const data = await r.json();
+    const raw = await r.text();
+    if (!raw.trim()) {
+      status = 502;
+      return NextResponse.json(
+        {
+          error: "El orquestador no devolvió respuesta",
+          detail:
+            "El workflow de n8n falló antes de responder (revisa Executions → nodo «Guardar mensajes» o Groq).",
+        },
+        { status: 502 }
+      );
+    }
+    let data: Record<string, unknown>;
+    try {
+      data = JSON.parse(raw) as Record<string, unknown>;
+    } catch {
+      status = 502;
+      return NextResponse.json(
+        { error: "Respuesta inválida del orquestador", detail: raw.slice(0, 200) },
+        { status: 502 }
+      );
+    }
 
     // Obtener los IDs de los mensajes insertados por n8n en Supabase
     if (data.conversacion_id) {
@@ -127,10 +161,15 @@ export async function POST(req: NextRequest) {
     return NextResponse.json(data);
   } catch (e: unknown) {
     status = 502;
-    return NextResponse.json(
-      { error: "No se pudo conectar con el orquestador (n8n)", detail: String(e) },
-      { status: 502 }
-    );
+    const detail = e instanceof Error ? e.message : String(e);
+    const isTimeout = /timeout|aborted|AbortError/i.test(detail);
+    const isConn = /ECONNREFUSED|fetch failed|ENOTFOUND|ECONNRESET/i.test(detail);
+    const error = isTimeout
+      ? "El orquestador tardó demasiado (más de 3 min). n8n puede seguir procesando; espera y revisa Executions en n8n."
+      : isConn
+        ? "No se pudo conectar con n8n (localhost:5678). Verifica que el contenedor auditoria-n8n esté activo."
+        : "No se pudo conectar con el orquestador (n8n)";
+    return NextResponse.json({ error, detail }, { status: 502 });
   } finally {
     logRequest("/api/chat", "POST", status, startTime, {
       email: userEmail,

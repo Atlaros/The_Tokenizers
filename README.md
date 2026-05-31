@@ -298,7 +298,7 @@ docker run -it --rm \
 1. Accede a `http://localhost:5678`.
 2. **Import from File** → `n8n/auditoria_workflow.json`.
 3. Configura las **credenciales/variables de entorno** del workflow.
-4. **Activa** el workflow y copia la URL del webhook (`/webhook/auditoria`).
+4. **Activa** el workflow y copia la URL de **producción** del nodo Webhook (en local suele incluir el ID del workflow).
 
 ### Paso 6: Frontend Web (Next.js)
 
@@ -335,7 +335,7 @@ Accede a `http://localhost:3000`. El frontend incluye:
 | `EMBEDDING_DIM` | Dimensión del vector | `768` |
 | `GROQ_API_KEY` | API Key de Groq | `gsk_...` |
 | `GROQ_MODEL` | Modelo LLM | `llama-3.3-70b-versatile` |
-| `N8N_WEBHOOK_URL` | URL del webhook de n8n | `http://localhost:5678/webhook/auditoria` |
+| `N8N_WEBHOOK_URL` | URL de producción del nodo Webhook en n8n | `http://localhost:5678/webhook/51vlIWYaWRvEl30F/webhook/auditoria` |
 | `N8N_SHARED_SECRET` | Secreto compartido para el webhook | *(cadena aleatoria larga)* |
 
 ### `web/.env.local` (Frontend Next.js)

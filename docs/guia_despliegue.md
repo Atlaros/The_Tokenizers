@@ -249,7 +249,7 @@ Edita `web/.env.local`:
 
 ```env
 # Server-side (NO expuestas al navegador)
-N8N_WEBHOOK_URL=http://localhost:5678/webhook/auditoria
+N8N_WEBHOOK_URL=http://localhost:5678/webhook/51vlIWYaWRvEl30F/webhook/auditoria
 N8N_SHARED_SECRET=tu-secreto-aleatorio
 CLIENTE_ID_DEMO=00000000-0000-0000-0000-0000000000aa
 SUPABASE_URL=https://TU-PROYECTO.supabase.co
@@ -285,7 +285,7 @@ Accede a `http://localhost:3000`.
 
 ```bash
 # 1. Verificar que n8n responde al webhook
-curl -X POST http://localhost:5678/webhook/auditoria \
+curl -X POST http://localhost:5678/webhook/51vlIWYaWRvEl30F/webhook/auditoria \
   -H "Content-Type: application/json" \
   -H "x-auditoria-secret: tu-secreto" \
   -d '{
@@ -354,7 +354,29 @@ docker compose down
 docker compose up -d
 ```
 
-Luego en n8n: **Publish** del workflow AuditorIA otra vez.
+Luego en n8n: **activar** el workflow AuditorIA otra vez (`update:workflow --active=true` y reiniciar el contenedor).
+
+### «Gemini rompió n8n» / login o webhook fallan
+
+**Gemini no toca la UI de n8n.** Solo el nodo *Embedding consulta* llama a la API de Google durante cada chat. Lo que suele romper el acceso es:
+
+1. **Dos contenedores n8n** a la vez (por ejemplo `n8n_auditoria` y `auditoria-n8n`). Debe quedar solo uno con el puerto `5678`.
+2. **n8n 2.x + import por CLI** sin completar el setup de usuario: el webhook queda sin registrar (404 en `/webhook/auditoria`).
+3. **URL de webhook antigua**: en n8n 1.97 la URL de producción es  
+   `http://localhost:5678/webhook/51vlIWYaWRvEl30F/webhook/auditoria`  
+   (cópiala del nodo Webhook → Production URL).
+
+Solución recomendada (repo):
+
+```bash
+docker compose down
+docker stop n8n_auditoria 2>/dev/null; docker rm n8n_auditoria 2>/dev/null
+docker compose up -d
+docker cp n8n/auditoria_workflow.json auditoria-n8n:/tmp/wf.json
+docker exec auditoria-n8n n8n import:workflow --input=/tmp/wf.json
+docker exec auditoria-n8n n8n update:workflow --id=51vlIWYaWRvEl30F --active=true
+docker restart auditoria-n8n
+```
 
 ### El webhook de n8n no responde
 
@@ -363,8 +385,9 @@ Error: No se pudo conectar con el orquestador (n8n)
 ```
 
 - Verificar que n8n está corriendo: `curl http://localhost:5678/healthz`
-- Verificar que el workflow está **publicado** (Publish / activo en n8n).
-- Verificar `N8N_WEBHOOK_URL` en `.env.local` → `http://localhost:5678/webhook/auditoria`
+- Verificar que el workflow está **activo** (toggle verde en n8n).
+- Verificar `N8N_WEBHOOK_URL` en `.env.local` → URL de **producción** del nodo Webhook (no `/webhook-test/`).
+- Probar: `curl -X POST "$N8N_WEBHOOK_URL" -H "x-auditoria-secret: $N8N_SHARED_SECRET" -H "Content-Type: application/json" -d '{"cliente_id":"00000000-0000-0000-0000-0000000000aa","mensaje":"ping"}'`
 - Si usas Docker, verificar el mapeo de puertos (`docker compose ps`).
 
 ### Error de secreto inválido

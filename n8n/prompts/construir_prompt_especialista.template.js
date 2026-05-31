@@ -13,8 +13,8 @@ const fuentes = docs.map(d => ({
   similitud: Number((d.similitud || 0).toFixed(3))
 }));
 const historial = normalizar($('Cargar historial').all()).filter(m => m && m.rol && m.contenido);
-const mensaje = $('Validar entrada').item.json.mensaje;
-const dominio = $('Clasificar dominio').item.json.dominio;
+const mensaje = $('Validar entrada').first().json.mensaje;
+const dominio = $('Clasificar dominio').first().json.dominio;
 
 const perfilRow = (normalizar($('Cargar perfil').all())[0]) || {};
 const perfil = (perfilRow && perfilRow.perfil) || {};
