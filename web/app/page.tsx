@@ -6,6 +6,11 @@ import remarkGfm from "remark-gfm";
 import type { Session } from "@supabase/supabase-js";
 import { supabase } from "@/lib/supabaseBrowser";
 import { ThemeToggle } from "@/lib/theme";
+import {
+  MAX_ADJUNTOS_POR_MENSAJE,
+  etiquetaAdjuntosUsuario,
+  type DocumentoAdjunto,
+} from "@/lib/documentos";
 
 type Fuente = { titulo?: string; articulo?: string; tipo?: string; fuente?: string; similitud?: number };
 type Mensaje = { id?: string; rol: "user" | "assistant"; contenido: string; fuentes?: Fuente[]; dominio?: string; feedback?: "like" | "dislike" | null };
@@ -183,8 +188,9 @@ function Chat({ session }: { session: Session }) {
   const [cargaIdx, setCargaIdx] = useState(0);
   const [convId, setConvId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [doc, setDoc] = useState<{ nombre: string; texto: string } | null>(null);
+  const [docs, setDocs] = useState<DocumentoAdjunto[]>([]);
   const [subiendo, setSubiendo] = useState(false);
+  const [subiendoN, setSubiendoN] = useState(0);
   const [modo, setModo] = useState<"inicio" | "rapida">("inicio");
   const [convs, setConvs] = useState<Conversacion[]>([]);
   const [sidebar, setSidebar] = useState(true);
@@ -265,38 +271,76 @@ function Chat({ session }: { session: Session }) {
     }
   }
 
-  async function subirArchivo(file: File) {
-    setError(null);
-    setSubiendo(true);
-    try {
-      const fd = new FormData();
-      fd.append("file", file);
-      const r = await fetch("/api/extract", {
-        method: "POST",
-        headers: { Authorization: `Bearer ${token}` },
-        body: fd,
-      });
-      const data = await r.json();
-      if (!r.ok) throw new Error(data?.error || "No se pudo procesar el archivo");
-      setDoc({ nombre: data.nombre, texto: data.texto });
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "Error al subir el archivo.");
-    } finally {
-      setSubiendo(false);
-      if (fileRef.current) fileRef.current.value = "";
+  async function subirArchivos(fileList: FileList | File[]) {
+    const archivos = Array.from(fileList);
+    if (!archivos.length) return;
+
+    const espacio = MAX_ADJUNTOS_POR_MENSAJE - docs.length;
+    if (espacio <= 0) {
+      setError(`Máximo ${MAX_ADJUNTOS_POR_MENSAJE} archivos por mensaje. Quita uno para agregar otro.`);
+      return;
     }
+
+    const aProcesar = archivos.slice(0, espacio);
+    if (archivos.length > espacio) {
+      setError(
+        `Solo se procesarán ${espacio} archivo(s). Máximo ${MAX_ADJUNTOS_POR_MENSAJE} por mensaje.`
+      );
+    } else {
+      setError(null);
+    }
+
+    setSubiendo(true);
+    setSubiendoN(aProcesar.length);
+
+    const nuevos: DocumentoAdjunto[] = [];
+    const errores: string[] = [];
+
+    await Promise.all(
+      aProcesar.map(async (file) => {
+        try {
+          const fd = new FormData();
+          fd.append("file", file);
+          const r = await fetch("/api/extract", {
+            method: "POST",
+            headers: { Authorization: `Bearer ${token}` },
+            body: fd,
+          });
+          const data = await r.json();
+          if (!r.ok) throw new Error(data?.error || "No se pudo procesar");
+          nuevos.push({ nombre: data.nombre, texto: data.texto });
+        } catch (e) {
+          errores.push(
+            `${file.name}: ${e instanceof Error ? e.message : "error al procesar"}`
+          );
+        }
+      })
+    );
+
+    if (nuevos.length) {
+      setDocs((prev) => [...prev, ...nuevos].slice(0, MAX_ADJUNTOS_POR_MENSAJE));
+    }
+    if (errores.length) {
+      setError(errores.join(" · "));
+    }
+
+    setSubiendo(false);
+    setSubiendoN(0);
+    if (fileRef.current) fileRef.current.value = "";
+  }
+
+  function quitarAdjunto(index: number) {
+    setDocs((prev) => prev.filter((_, i) => i !== index));
   }
 
   async function enviar(texto: string) {
     const pregunta = texto.trim();
-    if ((!pregunta && !doc) || cargando) return;
+    if ((!pregunta && docs.length === 0) || cargando) return;
     setError(null);
     setInput("");
-    const adjunto = doc;
-    setDoc(null);
-    const etiqueta = adjunto
-      ? `${pregunta || "Analiza este documento, por favor"}\n\n📎 *${adjunto.nombre}*`
-      : pregunta;
+    const adjuntos = [...docs];
+    setDocs([]);
+    const etiqueta = etiquetaAdjuntosUsuario(pregunta, adjuntos);
     setMensajes((m) => [...m, { rol: "user", contenido: etiqueta }]);
     setCargando(true);
     setCargaIdx(0);
@@ -305,10 +349,9 @@ function Chat({ session }: { session: Session }) {
         method: "POST",
         headers: authHeaders(),
         body: JSON.stringify({
-          mensaje: pregunta || "Analiza este documento, por favor",
+          mensaje: pregunta || "Analiza los documentos adjuntos, por favor",
           conversacion_id: convId,
-          documento_texto: adjunto?.texto || "",
-          documento_nombre: adjunto?.nombre || "",
+          documentos: adjuntos,
         }),
       });
       const data = await r.json();
@@ -355,7 +398,7 @@ function Chat({ session }: { session: Session }) {
     setConvId(null);
     setError(null);
     setModo("inicio");
-    setDoc(null);
+    setDocs([]);
   }
 
   async function eliminarConversacion(id: string) {
@@ -495,33 +538,72 @@ function Chat({ session }: { session: Session }) {
                   Tu auditor tributario con IA para Bolivia. ¿En qué te ayudo hoy?
                 </p>
                 {modo === "inicio" ? (
-                  <div className="mx-auto mt-6 grid max-w-xl grid-cols-1 gap-3 sm:grid-cols-2">
+                  <div className="mx-auto mt-6 grid max-w-xl grid-cols-1 gap-4 sm:grid-cols-2">
                     <button
+                      type="button"
                       onClick={() => setModo("rapida")}
-                      className="surface-card rounded-2xl border p-5 text-left transition hover:border-brand-500/50 hover:shadow-glow-sm"
+                      className="surface-card rounded-2xl border p-5 text-left transition hover:border-brand-500/50 hover:shadow-glow-sm flex flex-col justify-between"
                     >
-                      <div className="text-2xl">📋</div>
-                      <h3 className="t-heading mt-2 font-semibold">Consulta rápida</h3>
-                      <p className="mt-1 text-sm t-muted">
-                        Dudas tributarias, requisitos, trámites y normativa.
-                      </p>
+                      <div>
+                        <div className="text-2xl">📋</div>
+                        <h3 className="t-heading mt-2 font-semibold">Consulta rápida</h3>
+                        <p className="mt-1 text-sm t-muted">
+                          Dudas tributarias, requisitos, trámites y normativa en Bolivia.
+                        </p>
+                      </div>
+                      <div className="mt-4 text-xs font-semibold text-brand-500 dark:text-brand-400">
+                        Preguntar ahora →
+                      </div>
                     </button>
-                    <button
-                      onClick={() =>
-                        enviar(
-                          "Quiero una asesoría/auditoría de mi empresa. Guíame paso a paso: pregúntame primero los datos que necesites (personales, de la empresa, contables) sin asumir mi régimen."
-                        )
-                      }
-                      className="surface-card rounded-2xl border p-5 text-left transition hover:border-accent-500/40 hover:shadow-glow-sm"
+
+                    <div
+                      className="surface-card rounded-2xl border p-5 text-left transition border-accent-500/20 hover:border-accent-500/40 hover:shadow-glow-sm flex flex-col justify-between"
                     >
-                      <div className="text-2xl">🔍</div>
-                      <h3 className="t-heading mt-2 font-semibold">
-                        Asesoría / Auditoría de mi empresa
-                      </h3>
-                      <p className="mt-1 text-sm t-muted">
-                        Análisis profundo de tu situación, sin asumir tu régimen.
-                      </p>
-                    </button>
+                      <div>
+                        <div className="text-2xl">🔍</div>
+                        <h3 className="t-heading mt-2 font-semibold">
+                          Asesoría / Auditoría Completa
+                        </h3>
+                        <p className="mt-1 text-sm t-muted">
+                          Sube tu Balance General, Estado de Resultados o libros de ventas para un análisis profundo.
+                        </p>
+                      </div>
+
+                      <div className="mt-4 space-y-2">
+                        {docs.length > 0 ? (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              enviar(
+                                "Hola, he subido mis documentos para iniciar la asesoría y auditoría de mi empresa."
+                              )
+                            }
+                            className="w-full rounded-xl bg-gradient-to-r from-accent-600 to-accent-700 py-2 text-center text-xs font-bold text-white shadow-glow-sm hover:from-accent-500 hover:to-accent-600 transition"
+                          >
+                            🚀 Comenzar Auditoría ({docs.length} archivo{docs.length !== 1 ? "s" : ""})
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => fileRef.current?.click()}
+                            className="w-full rounded-xl bg-gradient-to-r from-brand-600 to-brand-700 py-2 text-center text-xs font-bold text-white shadow-glow-sm hover:from-brand-500 hover:to-brand-600 transition"
+                          >
+                            📎 Adjuntar Estados Financieros
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() =>
+                            enviar(
+                              "Hola, quiero iniciar una asesoría/auditoría de mi empresa."
+                            )
+                          }
+                          className="w-full text-center text-[11px] t-muted hover-muted transition block hover:underline"
+                        >
+                          Iniciar sin documentos (Preguntas guiadas)
+                        </button>
+                      </div>
+                    </div>
                   </div>
                 ) : (
                   <div className="mx-auto mt-6 max-w-xl">
@@ -573,21 +655,27 @@ function Chat({ session }: { session: Session }) {
 
         <footer className="surface-panel border-t">
           <div className="mx-auto max-w-3xl px-4 py-3">
-            {(doc || subiendo) && (
-              <div className="doc-preview mb-2 flex items-center gap-2">
-                {subiendo ? (
-                  <span className="flex items-center gap-2">
-                    <span className="h-3 w-3 animate-spin rounded-full border-2 border-brand-400/40 border-t-brand-600" />
-                    Procesando documento…
-                  </span>
-                ) : (
-                  <>
+            {(docs.length > 0 || subiendo) && (
+              <div className="mb-2 space-y-1">
+                {docs.map((d, i) => (
+                  <div key={`${d.nombre}-${i}`} className="doc-preview flex items-center gap-2">
                     <span>📎</span>
-                    <span className="flex-1 truncate font-medium">{doc?.nombre}</span>
-                    <button onClick={() => setDoc(null)} className="t-link hover:opacity-80">
+                    <span className="flex-1 truncate font-medium">{d.nombre}</span>
+                    <button
+                      type="button"
+                      onClick={() => quitarAdjunto(i)}
+                      className="t-link hover:opacity-80"
+                      aria-label={`Quitar ${d.nombre}`}
+                    >
                       ✕
                     </button>
-                  </>
+                  </div>
+                ))}
+                {subiendo && (
+                  <div className="doc-preview flex items-center gap-2 text-sm">
+                    <span className="h-3 w-3 animate-spin rounded-full border-2 border-brand-400/40 border-t-brand-600" />
+                    Procesando {subiendoN} archivo{subiendoN !== 1 ? "s" : ""}…
+                  </div>
                 )}
               </div>
             )}
@@ -601,18 +689,19 @@ function Chat({ session }: { session: Session }) {
               <input
                 ref={fileRef}
                 type="file"
+                multiple
                 accept=".pdf,.docx,.xlsx,.xls,.csv,.txt,.md,image/*"
                 className="hidden"
                 onChange={(e) => {
-                  const f = e.target.files?.[0];
-                  if (f) subirArchivo(f);
+                  const list = e.target.files;
+                  if (list?.length) void subirArchivos(list);
                 }}
               />
               <button
                 type="button"
                 onClick={() => fileRef.current?.click()}
-                disabled={subiendo || cargando}
-                title="Adjuntar PDF, Word, Excel o imagen"
+                disabled={subiendo || cargando || docs.length >= MAX_ADJUNTOS_POR_MENSAJE}
+                title={`Adjuntar hasta ${MAX_ADJUNTOS_POR_MENSAJE} archivos (PDF, Word, Excel, imagen)`}
                 className="btn-ghost rounded-xl border border-theme px-3 py-2 text-lg disabled:opacity-40"
               >
                 📎
@@ -627,12 +716,12 @@ function Chat({ session }: { session: Session }) {
                   }
                 }}
                 rows={1}
-                placeholder="Escribe tu consulta o adjunta un documento…"
+                placeholder="Escribe tu consulta o adjunta documentos…"
                 className="input-textarea max-h-40 flex-1 resize-none bg-transparent px-2 py-1.5 outline-none"
               />
               <button
                 type="submit"
-                disabled={cargando || subiendo || (!input.trim() && !doc)}
+                disabled={cargando || subiendo || (!input.trim() && docs.length === 0)}
                 className="rounded-xl bg-gradient-to-r from-brand-600 to-brand-700 px-4 py-2 text-sm font-semibold text-white shadow-glow-sm transition hover:from-brand-500 hover:to-brand-600 disabled:cursor-not-allowed disabled:opacity-40"
               >
                 Enviar

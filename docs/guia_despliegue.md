@@ -322,6 +322,40 @@ curl -X POST http://localhost:5678/webhook/auditoria \
 
 ## Solución de Problemas
 
+### "Connection lost" / Conexión perdida en n8n
+
+Suele pasar cuando:
+
+1. **n8n se apagó** — muy común si lo levantaste con `docker run -it --rm`: al cerrar la terminal o la pestaña, el contenedor muere.
+2. **El workflow tarda mucho** (embedding + Groq + varios nodos) y la **interfaz web** pierde el WebSocket; la ejecución puede seguir en segundo plano.
+3. **Falta de memoria** — Docker mata el contenedor (revisar `docker logs auditoria-n8n`).
+
+**Solución recomendada — n8n en segundo plano:**
+
+```bash
+cd /ruta/a/AuditorIA
+docker compose up -d
+docker compose logs -f n8n   # ver si hay errores
+curl -s http://localhost:5678/healthz
+```
+
+No uses `docker run -it --rm` para el día a día. Usa `docker compose` (archivo `docker-compose.yml` en el repo).
+
+Si la UI dice "Connection lost" **mientras ejecutas manualmente**:
+
+- Abre **Executions** (ejecuciones) y mira si terminó en verde o rojo.
+- Prueba el chat desde la web; no hace falta tener el workflow abierto en el editor.
+- Evita adjuntar muchos PDFs enormes a la vez (dispara timeouts y rate limits).
+
+**Reinicio limpio:**
+
+```bash
+docker compose down
+docker compose up -d
+```
+
+Luego en n8n: **Publish** del workflow AuditorIA otra vez.
+
 ### El webhook de n8n no responde
 
 ```
@@ -329,9 +363,9 @@ Error: No se pudo conectar con el orquestador (n8n)
 ```
 
 - Verificar que n8n está corriendo: `curl http://localhost:5678/healthz`
-- Verificar que el workflow está **activo** (toggle verde en n8n).
-- Verificar `N8N_WEBHOOK_URL` en `.env.local`.
-- Si usas Docker, verificar el mapeo de puertos.
+- Verificar que el workflow está **publicado** (Publish / activo en n8n).
+- Verificar `N8N_WEBHOOK_URL` en `.env.local` → `http://localhost:5678/webhook/auditoria`
+- Si usas Docker, verificar el mapeo de puertos (`docker compose ps`).
 
 ### Error de secreto inválido
 

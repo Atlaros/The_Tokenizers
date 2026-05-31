@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getUser, ensureCliente } from "@/lib/auth";
 import { logRequest } from "@/lib/logger";
+import { adjuntarDocumentosAlMensaje, type DocumentoAdjunto } from "@/lib/documentos";
 
 export const runtime = "nodejs";
 
@@ -37,29 +38,37 @@ export async function POST(req: NextRequest) {
     }
 
     let mensaje = "";
-    let docTexto = "";
-    let docNombre = "";
+    let documentos: DocumentoAdjunto[] = [];
     try {
       const body = await req.json();
       mensaje = (body.mensaje || "").toString().slice(0, 4000);
       conversacionId = body.conversacion_id || undefined;
-      docTexto = (body.documento_texto || "").toString();
-      docNombre = (body.documento_nombre || "").toString();
+      if (Array.isArray(body.documentos)) {
+        documentos = body.documentos
+          .filter((d: { texto?: string }) => (d?.texto || "").toString().trim())
+          .slice(0, 5)
+          .map((d: { nombre?: string; texto?: string }) => ({
+            nombre: (d.nombre || "documento").toString().slice(0, 200),
+            texto: (d.texto || "").toString(),
+          }));
+      } else {
+        const docTexto = (body.documento_texto || "").toString();
+        const docNombre = (body.documento_nombre || "").toString();
+        if (docTexto.trim()) {
+          documentos = [{ nombre: docNombre || "documento", texto: docTexto }];
+        }
+      }
     } catch {
       status = 400;
       return NextResponse.json({ error: "Cuerpo inválido" }, { status: 400 });
     }
-    if (!mensaje.trim() && !docTexto.trim()) {
+    if (!mensaje.trim() && !documentos.length) {
       status = 400;
       return NextResponse.json({ error: "El mensaje no puede estar vacío" }, { status: 400 });
     }
 
-    // Adjunta el contenido del documento como contexto para que el agente lo audite.
-    if (docTexto.trim()) {
-      mensaje =
-        `${mensaje}\n\n[DOCUMENTO ADJUNTO POR EL USUARIO: ${docNombre}]\n` +
-        `"""\n${docTexto}\n"""\n` +
-        `(Analiza este documento como parte de la consulta.)`;
+    if (documentos.length) {
+      mensaje = adjuntarDocumentosAlMensaje(mensaje, documentos);
     }
 
     const r = await fetch(url, {
@@ -75,10 +84,17 @@ export async function POST(req: NextRequest) {
 
     if (!r.ok) {
       const detail = (await r.text()).slice(0, 300);
-      status = 502;
+      status = r.status === 404 ? 503 : 502;
+      const hint404 =
+        r.status === 404
+          ? "El webhook de n8n no está registrado. Abre n8n → workflow AuditorIA → Publish/Activar. URL esperada: http://localhost:5678/webhook/auditoria (no webhook-test). Reinicia n8n si cambiaste el workflow."
+          : undefined;
       return NextResponse.json(
-        { error: `El orquestador respondió ${r.status}`, detail },
-        { status: 502 }
+        {
+          error: `El orquestador respondió ${r.status}`,
+          detail: hint404 || detail,
+        },
+        { status }
       );
     }
     const data = await r.json();
