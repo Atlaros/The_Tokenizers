@@ -1,4 +1,4 @@
-<![CDATA[<div align="center">
+<div align="center">
 
 # 🧾 AuditorIA
 
@@ -92,10 +92,10 @@ flowchart TD
     API -->|POST /webhook HTTPS<br/>+ x-auditoria-secret| N8N{{n8n<br/>Orquestador Multi-Agente}}
 
     N8N -->|1. Perfil + historial| SB[(Supabase PostgreSQL<br/>+ RLS multi-tenant)]
-    N8N -->|2. Clasificar dominio| GROQ_R[Groq · Llama 3.3 70B<br/>Agente Clasificador]
-    N8N -->|3. Embedding consulta| GEMINI[Google<br/>gemini-embedding-001<br/>768 dims]
-    N8N -->|4. match_documentos| PG[(Supabase pgvector<br/>Base legal Bolivia)]
-    N8N -->|5. Prompt RAG<br/>+ historial + perfil| GROQ_E[Groq · Llama 3.3 70B<br/>Agente Especialista]
+    N8N -->|2. Clasificar dominio| GROQ_R[Groq/Cohere · modelo chico]
+    N8N -->|3. RAG semántico| GEMINI[Google embedding consulta<br/>+ match_documentos]
+    GEMINI --> PG[(Supabase pgvector<br/>Normativa ingestada manual)]
+    N8N -->|4. Prompt + historial| COHERE[Cohere Command R+<br/>Especialista + fallback Groq]
     N8N -->|6. Guardar mensajes<br/>+ actualizar perfil| SB
     N8N -->|respuesta + fuentes<br/>+ dominio| API
 
@@ -118,12 +118,12 @@ flowchart TD
 1. **Usuario** escribe una consulta o adjunta un documento en la web.
 2. **Next.js** autentica al usuario (Supabase Auth), resuelve su `cliente_id` y envía al webhook de n8n.
 3. **n8n** valida el secreto, crea/recupera la conversación, carga historial y perfil del cliente.
-4. **Agente Clasificador** (Groq, JSON mode) determina el dominio: `tributario`, `auditoria` o `general`.
-5. **Embedding** de la consulta vía Google `gemini-embedding-001` (768 dimensiones).
-6. **Match documentos** busca los 5 chunks más relevantes en `pgvector` (filtrado por dominio).
-7. **Agente Especialista** (Groq, Llama 3.3 70B) genera la respuesta con contexto legal + historial.
-8. **Persistencia**: guarda mensajes, fuentes y actualiza el perfil del cliente.
-9. **Respuesta** regresa al frontend con: texto, fuentes citadas, dominio y `conversacion_id`.
+4. **Clasificador** (Groq/Cohere modelo chico, o `local`) → dominio: `tributario`, `auditoria` o `general`.
+5. **RAG semántico**: embedding de la **pregunta** (Google, 768d) + `match_documentos` (top 5 en pgvector).
+6. **Especialista** (Cohere Command R+ por defecto, fallback Groq 70B) con contexto legal + historial + perfil.
+7. **Respuesta** al frontend; luego (en paralelo) guarda mensajes y actualiza perfil (Groq chico).
+
+> La normativa se vectoriza **solo en ingesta manual** (`ingest/`). El chat **consulta** la base, no la re-ingesta.
 
 ---
 
@@ -134,8 +134,9 @@ flowchart TD
 | **Orquestación** | [n8n](https://n8n.io) | Flujos visuales, integración de APIs, patrón multi-agente |
 | **Base de datos** | [Supabase](https://supabase.com) (PostgreSQL) | Auth + RLS multi-tenant + pgvector en una sola pieza |
 | **Búsqueda semántica** | [pgvector](https://github.com/pgvector/pgvector) | Vectores en la misma BD, sin servicio externo |
-| **Embeddings** | Google `gemini-embedding-001` (768d) | Multilingüe, alta calidad, gratuito en hackathon GDG |
-| **LLM** | [Groq](https://groq.com) · Llama 3.3 70B | Open-source, inferencia ultra rápida |
+| **Embeddings** | Google `gemini-embedding-001` (768d) | Ingesta manual + embedding de consulta en RAG |
+| **LLM especialista** | [Cohere](https://cohere.com) Command R+ | Calidad de redacción auditor |
+| **LLM auxiliar** | [Groq](https://groq.com) · Llama 3.1/3.3 | Clasificador, perfil, fallback |
 | **Frontend web** | [Next.js 14](https://nextjs.org) + TypeScript + Tailwind | SSR, API Routes, autenticación integrada |
 | **Frontend legacy** | [Streamlit](https://streamlit.io) | Prototipo funcional rápido (Python) |
 | **Ingesta** | Python (`supabase`, `tiktoken`, `pypdf`) | Chunking + embeddings reproducibles |
@@ -167,8 +168,12 @@ AuditorIA/
 │       └── README.md               #   Guía de fuentes recomendadas
 │
 ├── 📂 n8n/                         # Workflow del orquestador
-│   ├── auditoria_workflow.json     #   Workflow principal (importable)
-│   └── auditoria_workflow.backup.json  # Respaldo
+│   ├── auditoria_workflow.json     #   Workflow principal (ID 51vlIWYaWRvEl30F)
+│   └── 📂 prompts/                 #   Código de nodos Code (fuente de verdad)
+│       ├── clasificar_dominio.js
+│       ├── rag_embedding_match.js  #   RAG semántico (consulta + match)
+│       └── especialista_llm_salida.js
+├── docker-compose.yml              #   n8n 1.97.1 (auditoria-n8n)
 │
 ├── 📂 web/                         # Frontend principal (Next.js)
 │   ├── 📂 app/
@@ -218,7 +223,8 @@ AuditorIA/
 | **n8n** | 1.x | Orquestador de workflows |
 | **Cuenta Supabase** | — | Base de datos + Auth |
 | **API Key Google** | — | Embeddings (Gemini) |
-| **API Key Groq** | — | LLM (Llama 3.3 70B) |
+| **API Key Groq** | — | Clasificador, perfil, fallback |
+| **API Key Cohere** | — | Especialista (Command R+) |
 
 ### Paso 1: Clonar el repositorio
 
@@ -284,21 +290,18 @@ python scrape.py --tipo rnd --titulo "RND facturación" \
 ### Paso 5: Orquestador n8n
 
 ```bash
-# Opción A: npx (desarrollo rápido)
-npx n8n
-
-# Opción B: Docker
-docker run -it --rm \
-  -p 5678:5678 \
-  --env-file .env \
-  -v n8n_data:/home/node/.n8n \
-  n8nio/n8n
+# Recomendado (repo)
+docker compose up -d
+docker cp n8n/auditoria_workflow.json auditoria-n8n:/tmp/wf.json
+docker exec auditoria-n8n n8n import:workflow --input=/tmp/wf.json
+docker exec auditoria-n8n n8n update:workflow --id=51vlIWYaWRvEl30F --active=true
+docker restart auditoria-n8n
 ```
 
 1. Accede a `http://localhost:5678`.
-2. **Import from File** → `n8n/auditoria_workflow.json`.
-3. Configura las **credenciales/variables de entorno** del workflow.
-4. **Activa** el workflow y copia la URL de **producción** del nodo Webhook (en local suele incluir el ID del workflow).
+2. URL webhook producción: `http://localhost:5678/webhook/51vlIWYaWRvEl30F/webhook/auditoria`
+3. Variables en `.env` (Cohere, Groq, Google, Supabase, `N8N_SHARED_SECRET`).
+4. Tras cambiar `.env`: `docker compose up -d --force-recreate n8n`
 
 ### Paso 6: Frontend Web (Next.js)
 
@@ -333,10 +336,12 @@ Accede a `http://localhost:3000`. El frontend incluye:
 | `GOOGLE_API_KEY` | API Key de Google Cloud | `AIza...` |
 | `EMBEDDING_MODEL` | Modelo de embeddings | `gemini-embedding-001` |
 | `EMBEDDING_DIM` | Dimensión del vector | `768` |
-| `GROQ_API_KEY` | API Key de Groq | `gsk_...` |
-| `GROQ_MODEL` | Modelo LLM | `llama-3.3-70b-versatile` |
-| `N8N_WEBHOOK_URL` | URL de producción del nodo Webhook en n8n | `http://localhost:5678/webhook/51vlIWYaWRvEl30F/webhook/auditoria` |
-| `N8N_SHARED_SECRET` | Secreto compartido para el webhook | *(cadena aleatoria larga)* |
+| `GROQ_API_KEY` | API Key de Groq (clasificador, perfil, fallback) | `gsk_...` |
+| `COHERE_API_KEY` | API Key de Cohere (especialista) | — |
+| `LLM_SPECIALIST_PROVIDER` | `cohere` o `groq` | `cohere` |
+| `LLM_CLASSIFIER_PROVIDER` | `groq`, `cohere` o `local` | `groq` |
+| `N8N_WEBHOOK_URL` | URL de producción del webhook | `http://localhost:5678/webhook/51vlIWYaWRvEl30F/webhook/auditoria` |
+| `N8N_SHARED_SECRET` | Secreto compartido (mismo en `.env` y `web/.env.local`) | *(cadena larga; no es de ninguna API)* |
 
 ### `web/.env.local` (Frontend Next.js)
 
@@ -354,47 +359,38 @@ Accede a `http://localhost:3000`. El frontend incluye:
 
 ## 🔄 Flujo del Orquestador n8n
 
-El workflow `auditoria_workflow.json` implementa un patrón **Router → Especialistas** con memoria de perfil:
+Workflow `auditoria_workflow.json` (ID `51vlIWYaWRvEl30F`):
 
 ```mermaid
 flowchart LR
     W[Webhook] --> V[Validar entrada]
     V --> UC[Upsert conversación]
-    UC --> H[Cargar historial<br/>últimos 10 turnos]
-    H --> P[Cargar perfil<br/>del cliente]
-    P --> C[Agente Clasificador<br/>Groq · JSON mode]
-    C --> R[Enrutar dominio<br/>tributario / auditoria / general]
-    R --> E[Embedding consulta<br/>Google gemini-embedding-001]
-    E --> M[Match documentos<br/>pgvector · top 5]
-    M --> PR[Construir prompt<br/>system + historial + RAG]
-    PR --> G[Agente Especialista<br/>Groq · Llama 3.3 70B]
-    G --> GS[Guardar mensajes<br/>+ fuentes en Supabase]
-    GS --> FS[Formatear salida]
-    GS --> AP[Actualizar perfil<br/>extractor LLM]
-    AP --> GP[Guardar perfil<br/>PATCH en Supabase]
-    FS --> RES[Responder<br/>JSON al frontend]
+    UC --> H[Cargar historial]
+    H --> P[Cargar perfil]
+    P --> C[Clasificar dominio]
+    C --> RAG[RAG semántico normativa]
+    RAG --> PR[Construir prompt especialista]
+    PR --> ESP[Especialista LLM]
+    ESP --> RES[Responder]
+    RES --> GS[Guardar mensajes]
+    RES --> AP[Actualizar y guardar perfil]
 ```
 
 ### Detalle de cada nodo
 
-| # | Nodo | Tipo | Función |
-|---|---|---|---|
-| 1 | **Webhook** | `webhook` | Recibe `POST /webhook/auditoria` |
-| 2 | **Validar entrada** | `code` | Verifica secreto, sanitiza mensaje (max 4000 chars), genera UUID si falta |
-| 3 | **Upsert conversación** | `httpRequest` | `INSERT ON CONFLICT DO NOTHING` → conversación idempotente |
-| 4 | **Cargar historial** | `httpRequest` | Últimos 10 mensajes (`rol`, `contenido`) ordenados ASC |
-| 5 | **Cargar perfil** | `httpRequest` | `nombre`, `nit`, `regimen`, `perfil` (JSON estructurado) |
-| 6 | **Agente Clasificador** | `httpRequest` | Groq (JSON mode) → `{"dominio": "tributario\|auditoria\|general"}` |
-| 7 | **Enrutar dominio** | `code` | Mapea dominio → `filtro_tipo` para el retrieval |
-| 8 | **Embedding consulta** | `httpRequest` | Google `gemini-embedding-001` (768d, `RETRIEVAL_QUERY`) |
-| 9 | **Match documentos** | `httpRequest` | RPC `match_documentos` con filtro de dominio y similitud ≥ 0.3 |
-| 10 | **Construir prompt** | `code` | Ensambla: identidad + especialista + metodología + ética + seguridad + historial + RAG |
-| 11 | **Agente Especialista** | `httpRequest` | Groq Llama 3.3 70B (temp 0.2) genera la respuesta |
-| 12 | **Guardar mensajes** | `httpRequest` | Persiste turno usuario + asistente con fuentes |
-| 13 | **Formatear salida** | `code` | Empaqueta `conversacion_id`, `respuesta`, `fuentes`, `dominio`, `titulo` |
-| 14 | **Responder** | `respondToWebhook` | Devuelve JSON al frontend |
-| 15 | **Actualizar perfil** | `httpRequest` | Extractor LLM: actualiza perfil solo con datos explícitos del usuario |
-| 16 | **Guardar perfil** | `httpRequest` | `PATCH` del perfil actualizado en Supabase |
+| # | Nodo | Función |
+|---|---|---|
+| 1 | **Webhook** | `POST` con `secret` / `x-auditoria-secret` |
+| 2 | **Validar entrada** | Secreto, `mensaje` ≤ 4000 chars, `conversacion_id` |
+| 3–5 | **Supabase** | Conversación, historial (10), perfil |
+| 6 | **Clasificar dominio** | Groq/Cohere chico o `local` → dominio + `filtro_tipo` |
+| 7 | **RAG semántico normativa** | Embedding de la **pregunta** + `match_documentos` (top 5) |
+| 8 | **Construir prompt especialista** | Auditor senior + `[CONTEXTO LEGAL]` + historial |
+| 9 | **Especialista LLM** | Cohere (default) o Groq 70B + fallback |
+| 10 | **Responder** | JSON al frontend |
+| 11–12 | **Post-respuesta** | Guardar mensajes; actualizar perfil (Groq 8B) |
+
+Ver [`docs/arquitectura.md`](docs/arquitectura.md) para RAG, tokens y paired items.
 
 ### Agentes especializados
 
@@ -694,6 +690,8 @@ Características:
 
 ## 📥 Pipeline de Ingesta
 
+**Único momento en que se escriben embeddings en `documentos`.** El chat solo consulta con `match_documentos`.
+
 ### `ingest.py` — Ingesta de documentos
 
 ```
@@ -758,7 +756,8 @@ python scrape.py --permitir-dominio otro.gob.bo https://otro.gob.bo/x
 
 - [ ] **Re-ranking de resultados**: Cross-encoder para reordenar los chunks recuperados por relevancia real.
 - [ ] **Índice HNSW**: Migrar de IVFFlat a HNSW cuando el corpus supere 10,000 chunks para mayor precisión.
-- [ ] **Caché de embeddings**: Evitar recalcular embeddings de consultas frecuentes.
+- [ ] **Caché de embeddings de consulta**: Evitar re-embeder preguntas idénticas en RAG.
+- [ ] **Respuesta proporcional**: Saludos/definiciones cortas; informe completo solo con EEFF adjunto.
 - [ ] **Streaming de respuestas**: SSE/WebSocket para mostrar la respuesta del LLM en tiempo real.
 - [ ] **Panel de administración**: Dashboard para gestionar el corpus, ver métricas de uso y revisar respuestas.
 - [ ] **Exportar conversaciones**: Descargar historial en PDF/Word para respaldo o revisión.
@@ -808,4 +807,3 @@ El equipo no se responsabiliza por decisiones tomadas exclusivamente en base a l
 Hecho con 🤖 + ☕ por **The_Tokenizers** para el hackathon Build With AI 2026
 
 </div>
-]]>

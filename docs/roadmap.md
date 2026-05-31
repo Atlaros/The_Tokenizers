@@ -1,4 +1,4 @@
-<![CDATA[# Roadmap y Próximos Pasos — AuditorIA
+# Roadmap y Próximos Pasos — AuditorIA
 
 > Plan técnico de evolución del proyecto, organizado por fases de prioridad.
 
@@ -10,7 +10,7 @@
 
 | Componente | Estado | Detalles |
 |---|---|---|
-| **Orquestador n8n** | ✅ Completo | 16 nodos, patrón router → especialistas, memoria de perfil |
+| **Orquestador n8n** | ✅ Completo | RAG semántico, Cohere especialista + Groq clasificador/perfil, prompts en `n8n/prompts/` |
 | **Base de datos** | ✅ Completo | 8 scripts SQL, RLS multi-tenant, pgvector, triggers |
 | **Pipeline de ingesta** | ✅ Completo | Multi-formato (PDF, Word, HTML, imágenes OCR), scraper seguro |
 | **Frontend Next.js** | ✅ Completo | Auth, historial, dark mode, upload de documentos, Markdown |
@@ -193,4 +193,3 @@
 3. 🔴 **Citado por artículo** — Mejorar la identificación de artículos en los chunks.
 4. 🔴 **Streaming de respuestas** — Implementar SSE para UX de tiempo real.
 5. 🔴 **Tests básicos** — Cobertura mínima para API Routes y funciones SQL.
-]]>

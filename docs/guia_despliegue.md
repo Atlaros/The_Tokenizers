@@ -1,4 +1,4 @@
-<![CDATA[# Guía de Despliegue — AuditorIA
+# Guía de Despliegue — AuditorIA
 
 > Guía paso a paso para desplegar AuditorIA en un entorno de desarrollo local o producción.
 
@@ -46,6 +46,7 @@
 | **Supabase** | Sí (free tier) | [supabase.com](https://supabase.com) |
 | **Google Cloud / AI Studio** | Sí (API Key gratuita) | [aistudio.google.com](https://aistudio.google.com) |
 | **Groq** | Sí (free tier generoso) | [console.groq.com](https://console.groq.com) |
+| **Cohere** | Sí (trial / free tier) | [dashboard.cohere.com](https://dashboard.cohere.com) |
 
 ---
 
@@ -77,11 +78,17 @@
 2. Crea una API Key.
 3. Copia la clave → `GOOGLE_API_KEY`.
 
-### Groq API Key (LLM)
+### Groq API Key (clasificador, perfil, fallback)
 
 1. Ve a [Groq Console](https://console.groq.com/keys).
-2. Crea una API Key.
-3. Copia la clave → `GROQ_API_KEY`.
+2. Crea una API Key → `GROQ_API_KEY`.
+
+### Cohere API Key (especialista)
+
+1. Ve a [Cohere Dashboard](https://dashboard.cohere.com).
+2. Crea una API Key → `COHERE_API_KEY`.
+
+En `.env` define también `LLM_SPECIALIST_PROVIDER=cohere` y `LLM_CLASSIFIER_PROVIDER=groq`.
 
 ---
 
@@ -111,6 +118,9 @@ db/08_titulos_conversacion.sql  # Títulos automáticos
 ---
 
 ## Paso 4: Ingestar la Base Legal
+
+> **Importante:** La ingesta manual es la **única** forma de cargar vectores de normativa en `documentos`.  
+> El chat hace embedding solo de la **pregunta** del usuario para buscar en esa base (`match_documentos`).
 
 ### 4.1 Configurar variables de entorno
 
@@ -179,62 +189,46 @@ SELECT id, vector_dims(embedding) FROM documentos LIMIT 5;
 
 ## Paso 5: Levantar n8n
 
-### Opción A: npx (desarrollo rápido)
+### Opción recomendada: Docker Compose (repo)
+
+El proyecto incluye `docker-compose.yml` con **n8n 1.97.1** (`auditoria-n8n`), timeouts largos y telemetría reducida.
 
 ```bash
-# Asegúrate de que las variables de entorno estén cargadas
-export $(grep -v '^#' .env | xargs)
-npx n8n
-```
-
-### Opción B: Docker (recomendado)
-
-```bash
-docker run -it --rm \
-  -p 5678:5678 \
-  --env-file .env \
-  -v n8n_data:/home/node/.n8n \
-  n8nio/n8n
-```
-
-### Opción C: Docker Compose
-
-```yaml
-# docker-compose.yml (crear en la raíz)
-version: '3.8'
-services:
-  n8n:
-    image: n8nio/n8n
-    ports:
-      - "5678:5678"
-    env_file:
-      - .env
-    volumes:
-      - n8n_data:/home/node/.n8n
-    restart: unless-stopped
-
-volumes:
-  n8n_data:
-```
-
-```bash
+cd AuditorIA
+cp .env.example .env   # completar todas las keys
 docker compose up -d
+curl -s http://localhost:5678/healthz   # debe responder 200
 ```
 
-Accede a `http://localhost:5678` y crea tu cuenta de administrador.
+Tras editar `.env`:
+
+```bash
+docker compose up -d --force-recreate n8n
+```
+
+Accede a `http://localhost:5678` (primera vez: crear usuario admin).
+
+> No uses `docker run -it --rm` para el día a día: al cerrar la terminal se cae n8n.
 
 ---
 
 ## Paso 6: Importar el Workflow
 
-1. En n8n, ve a **Workflows → Import from File**.
-2. Selecciona `n8n/auditoria_workflow.json`.
-3. **Configurar variables de entorno** en n8n:
-   - Ve a `Settings → Variables` (o usa las variables del sistema).
-   - Asegúrate de que todas las variables del `.env` estén disponibles.
-4. **Activar** el workflow (toggle en la esquina superior derecha).
-5. **Copiar la URL del webhook**: Haz clic en el nodo "Webhook" y copia la URL de producción/test.
-6. **Actualizar** `N8N_WEBHOOK_URL` en `.env` y en `web/.env.local`.
+**Por CLI (recomendado):**
+
+```bash
+docker cp n8n/auditoria_workflow.json auditoria-n8n:/tmp/wf.json
+docker exec auditoria-n8n n8n import:workflow --input=/tmp/wf.json
+docker exec auditoria-n8n n8n update:workflow --id=51vlIWYaWRvEl30F --active=true
+docker restart auditoria-n8n
+```
+
+**Por UI:** Workflows → Import → `n8n/auditoria_workflow.json` → activar.
+
+1. Variables: las del `.env` raíz se inyectan vía `env_file` en Docker (`N8N_BLOCK_ENV_ACCESS_IN_NODE=false`).
+2. URL webhook: `http://localhost:5678/webhook/51vlIWYaWRvEl30F/webhook/auditoria`
+3. Mismo `N8N_SHARED_SECRET` en `.env` y `web/.env.local`.
+4. En el editor: **Ctrl+Shift+R** si ves nodos obsoletos (`Embedding consulta`, `Formatear salida`).
 
 ---
 
@@ -356,9 +350,17 @@ docker compose up -d
 
 Luego en n8n: **activar** el workflow AuditorIA otra vez (`update:workflow --active=true` y reiniciar el contenedor).
 
+### La web dice «No se pudo conectar» pero n8n corre
+
+A menudo es **timeout del proxy** (antes 60 s, ahora 180 s en `/api/chat`), no caída de n8n:
+
+- Consultas con **PDF** pueden tardar 1–2 min (extract + RAG + Cohere + perfil).
+- Revisa en n8n **Executions**: la ejecución puede estar en verde aunque la web haya cortado antes.
+- Prueba el webhook directo con `curl` (ver abajo).
+
 ### «Gemini rompió n8n» / login o webhook fallan
 
-**Gemini no toca la UI de n8n.** Solo el nodo *Embedding consulta* llama a la API de Google durante cada chat. Lo que suele romper el acceso es:
+**Gemini no toca la UI de n8n.** Solo el nodo **RAG semántico normativa** llama a Google en cada chat (embedding de la consulta). Lo que suele romper el acceso es:
 
 1. **Dos contenedores n8n** a la vez (por ejemplo `n8n_auditoria` y `auditoria-n8n`). Debe quedar solo uno con el puerto `5678`.
 2. **n8n 2.x + import por CLI** sin completar el setup de usuario: el webhook queda sin registrar (404 en `/webhook/auditoria`).
@@ -396,7 +398,9 @@ Error: No se pudo conectar con el orquestador (n8n)
 Error: No autorizado: secreto inválido
 ```
 
-- Verificar que `N8N_SHARED_SECRET` es el mismo en `.env`, `.env.local` y en las variables de n8n.
+- `N8N_SHARED_SECRET` **no es** de Groq/Cohere/Google: lo defines tú.
+- Debe ser **idéntico** en `.env` (raíz), `web/.env.local` y en el body/header del `curl`.
+- Tras cambiar `.env`: `docker compose up -d --force-recreate n8n`.
 
 ### Los embeddings fallan
 
@@ -434,4 +438,3 @@ Error: No autenticado
 - Verificar que `GOOGLE_API_KEY` está configurada (necesaria para imágenes vía Gemini Vision).
 - PDF: verificar que contiene texto real (no solo imágenes escaneadas sin OCR).
 - Tamaño máximo: 15 MB.
-]]>

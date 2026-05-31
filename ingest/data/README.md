@@ -2,6 +2,9 @@
 
 Coloca aquí los documentos a ingestar (`.txt`, `.md` o `.pdf`).
 
+> Los **embeddings de normativa** se crean **solo** al ejecutar `ingest.py` / `scrape.py`.  
+> El chat del agente **consulta** esa base con búsqueda semántica; no ingesta archivos del usuario en `documentos`.
+
 ## Fuentes recomendadas (tributario y auditoría - Bolivia)
 
 - **Ley 843** (Texto Ordenado) — IVA, IT, IUE, RC-IVA.

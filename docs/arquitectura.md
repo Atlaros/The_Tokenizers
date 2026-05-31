@@ -1,4 +1,4 @@
-<![CDATA[# Arquitectura Técnica — AuditorIA
+# Arquitectura Técnica — AuditorIA
 
 > Documento de referencia técnica para desarrolladores y evaluadores del hackathon.
 
@@ -49,7 +49,10 @@ n8n (service_role, bypassa RLS)
 
 ### 2.2 Orquestador Multi-Agente (n8n) — `n8n/auditoria_workflow.json`
 
-Implementa el patrón **Router → Especialistas** con memoria de perfil persistente.
+Implementa el patrón **Clasificar → RAG semántico → Especialista** con memoria de perfil persistente.
+
+**ID del workflow:** `51vlIWYaWRvEl30F` · **Webhook producción (local):**  
+`http://localhost:5678/webhook/51vlIWYaWRvEl30F/webhook/auditoria`
 
 #### Flujo completo del workflow
 
@@ -61,48 +64,57 @@ sequenceDiagram
     participant UP as Upsert conversación
     participant HIST as Cargar historial
     participant PERF as Cargar perfil
-    participant CLAS as Agente Clasificador
-    participant RUT as Enrutar dominio
-    participant EMB as Embedding consulta
-    participant MAT as Match documentos
-    participant PROM as Construir prompt
-    participant ESP as Agente Especialista
-    participant SAVE as Guardar mensajes
-    participant FMT as Formatear salida
-    participant APERF as Actualizar perfil
-    participant GPERF as Guardar perfil
+    participant CLAS as Clasificar dominio
+    participant RAG as RAG semántico normativa
+    participant PROM as Construir prompt especialista
+    participant ESP as Especialista LLM
     participant RESP as Responder
+    participant SAVE as Guardar mensajes
+    participant APERF as Actualizar y guardar perfil
 
     FE->>WH: POST /webhook/auditoria
-    WH->>VAL: Verificar secreto + sanitizar
-    VAL->>UP: Upsert conversación (idempotente)
+    WH->>VAL: Secreto + sanitizar mensaje
+    VAL->>UP: Upsert conversación
     UP->>HIST: Últimos 10 mensajes
-    HIST->>PERF: Perfil del cliente (JSON)
-    PERF->>CLAS: Clasificar dominio (Groq JSON mode)
-    CLAS->>RUT: Mapear filtro de retrieval
-    RUT->>EMB: Embedding con Google (768d)
-    EMB->>MAT: match_documentos (pgvector, top 5)
-    MAT->>PROM: Ensamblar prompt (system + historia + RAG)
-    PROM->>ESP: Generar respuesta (Groq Llama 3.3)
-    ESP->>SAVE: Persistir mensajes + fuentes
+    HIST->>PERF: Perfil JSON del cliente
+    PERF->>CLAS: Dominio (Groq/Cohere chico o local)
+    CLAS->>RAG: Embedding consulta + match_documentos
+    RAG->>PROM: Top 5 chunks legales
+    PROM->>ESP: Prompt auditor + RAG + historial
+    ESP->>RESP: JSON respuesta
+    RESP->>FE: Response al usuario
 
-    par Rama principal
-        SAVE->>FMT: Empaquetar respuesta
-        FMT->>RESP: Devolver JSON
-        RESP->>FE: Response
-    and Rama de perfil (async)
-        SAVE->>APERF: Extraer datos del perfil (LLM)
-        APERF->>GPERF: PATCH perfil en Supabase
+    par Post-respuesta (no bloquea al usuario)
+        RESP->>SAVE: Persistir mensajes
+        RESP->>APERF: Perfil (Groq 8B) + PATCH Supabase
     end
 ```
 
+#### Nodos principales (orden)
+
+| Nodo | Función |
+|---|---|
+| Validar entrada | `N8N_SHARED_SECRET`, `cliente_id`, `mensaje` (máx. 4000 chars) |
+| Upsert conversación | Crea conversación si no existe |
+| Cargar historial / perfil | Contexto conversacional y negocio |
+| Clasificar dominio | `tributario` \| `auditoria` \| `general` + `filtro_tipo` |
+| **RAG semántico normativa** | Embedding de la **pregunta** (Gemini) + RPC `match_documentos` |
+| Construir prompt especialista | System auditor + `[CONTEXTO LEGAL]` + historial + consulta |
+| **Especialista LLM** | Cohere Command R+ (default) con fallback Groq 70B |
+| Responder | Devuelve JSON al frontend |
+| Guardar mensajes / Actualizar perfil | Post-respuesta, `continueOnFail` |
+
+Código mantenible en `n8n/prompts/` (`clasificar_dominio.js`, `rag_embedding_match.js`, `especialista_llm_salida.js`, etc.).
+
 #### Agentes del sistema
 
-| Agente | Modelo | Temperatura | Modo | Función |
-|---|---|---|---|---|
-| **Clasificador** | Groq Llama 3.3 70B | 0 | JSON Object | Determina dominio: tributario / auditoria / general |
-| **Especialista** | Groq Llama 3.3 70B | 0.2 | Text | Genera respuesta fundamentada con RAG |
-| **Extractor de perfil** | Groq Llama 3.3 70B | 0 | JSON Object | Extrae datos explícitos del usuario para perfil |
+| Rol | Proveedor default | Modelo típico | Función |
+|---|---|---|---|
+| **Clasificador** | Groq (`LLM_CLASSIFIER_PROVIDER`) | `llama-3.1-8b-instant` | Dominio + `filtro_tipo` para RAG |
+| **Especialista** | Cohere (`LLM_SPECIALIST_PROVIDER`) | `command-r-plus-08-2024` | Respuesta de auditor con citas |
+| **Perfil** | Groq | `llama-3.1-8b-instant` | Actualiza `clientes.perfil` solo con datos explícitos |
+
+Variables: `LLM_SPECIALIST_PROVIDER`, `LLM_CLASSIFIER_PROVIDER` (`groq` \| `cohere` \| `local` en clasificador).
 
 #### Estructura del prompt del especialista
 
@@ -167,9 +179,20 @@ flowchart LR
 
 ## 3. Decisiones Técnicas Clave
 
-### Embeddings con Google, Chat con Groq
+### Base vectorial: ingesta manual vs consulta en chat
 
-Groq no expone API de embeddings. Se separan responsabilidades: Google para vectorizar, Groq para generar.
+| Fase | ¿Embedding? | ¿Escribe en `documentos`? | Herramienta |
+|---|---|---|---|
+| **Ingesta de normativa** | Sí, por chunk | **Sí** | `ingest/ingest.py`, `ingest/scrape.py` |
+| **Chat (RAG)** | Sí, solo la **consulta** del usuario | **No** | n8n → Gemini → `match_documentos` |
+
+La base vectorial almacena **leyes, RND, decretos y normas de auditoría** ya vectorizadas. En cada mensaje el agente **consulta semánticamente** esa base para enriquecer la respuesta (precisión normativa). Cuando hay normativa nueva, se corre ingesta manual; no se re-embede la ley desde el chat.
+
+Para la búsqueda legal, el texto embedido es la **pregunta** (sin el bloque `[DOCUMENTO ADJUNTO]`); el PDF completo sigue yendo al especialista en el prompt.
+
+### Embeddings con Google, chat con Cohere + Groq
+
+Groq y Cohere no exponen embeddings de calidad para RAG en este stack. **Google** vectoriza; **Cohere** redacta la respuesta principal; **Groq** clasifica y actualiza perfil (modelos chicos).
 
 ### Dimensión 768
 
@@ -186,9 +209,20 @@ n8n e ingesta usan `service_role` (bypassa RLS). El frontend usa `anon` + Auth. 
 
 IVFFlat fue elegido para el MVP por su eficiencia con corpus pequeños-medianos (~100-10,000 chunks). Para corpus mayores, migrar a HNSW para mayor precisión recall.
 
-### 2 llamadas LLM por consulta
+### Llamadas por consulta y uso de tokens
 
-Diseño *right-sized*: clasificador + especialista + 1 retrieval. Demuestra multi-agente real sin la latencia/costo/fragilidad de orquestar N agentes en un MVP.
+Diseño *right-sized* para MVP:
+
+1. Clasificador (modelo chico).
+2. Embedding de consulta + `match_documentos` (top 5, similitud ≥ 0.3).
+3. Especialista (modelo grande, un intento + fallback).
+4. Perfil (opcional, post-respuesta, modelo chico).
+
+**Filosofía de producto:** respuesta de auditor profesional (fundamentada, con montos cuando hay documento), sin quemar tokens en saludos o listas enormes repetidas. Ajustes futuros: acortar system prompt, historial más corto, saltar RAG en consultas triviales, modelos con ventana mayor.
+
+### Expresiones n8n y paired items
+
+Los nodos Code con HTTP interno rompen la cadena de *paired items*. En el workflow se usa `$input` / `.first()` y se evita `$('Otro nodo').item` en nodos HTTP posteriores.
 
 ### Extracción de perfil conservadora
 
@@ -210,26 +244,19 @@ Usuario → Next.js (Auth) → API Route (/api/chat)
                     [Cargar historial (10 turnos)]
                     [Cargar perfil del cliente]
                                 ↓
-                    [Clasificar dominio (Groq)]
+                    [Clasificar dominio (Groq/Cohere chico)]
                                 ↓
-                    [Embedding de la consulta (Google)]
-                                ↓
-                    [match_documentos (pgvector, top 5)]
+                    [RAG semántico: embedding consulta + match_documentos]
                                 ↓
                     [Construir prompt especialista]
-                    [system + historial + RAG + consulta]
                                 ↓
-                    [Generar respuesta (Groq Llama 3.3)]
+                    [Especialista LLM (Cohere + fallback Groq)]
                                 ↓
-                ┌───────────────┼───────────────┐
+                    [Responder JSON al frontend]
+                                ↓
+                ┌───────────────┴───────────────┐
                 ↓                               ↓
-    [Guardar mensajes]              [Actualizar perfil (LLM)]
-    [user + assistant]              [PATCH perfil en Supabase]
-                ↓
-        [Formatear salida]
-        [conversacion_id + respuesta + fuentes + dominio]
-                ↓
-        [Responder JSON]
+    [Guardar mensajes]              [Actualizar perfil (Groq 8B)]
                 ↓
         Next.js API Route → Navegador
 ```
@@ -245,5 +272,4 @@ Usuario → Next.js (Auth) → API Route (/api/chat)
 | Match documentos (pgvector) | ~50-100ms | Índice IVFFlat, futuro HNSW |
 | Clasificador (Groq) | ~300-500ms | JSON mode, temperatura 0 |
 | Especialista (Groq) | ~1-3s | Temperatura 0.2, streaming futuro |
-| **Total end-to-end** | **~2-5s** | Paralelización futura de nodos independientes |
-]]>
+| **Total end-to-end** | **~15-40 s** (hola) · **~60-120 s** (PDF) | Timeout web 180 s; perfil en rama paralela post-respuesta |

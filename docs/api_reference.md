@@ -1,4 +1,4 @@
-<![CDATA[# Referencia de API — AuditorIA
+# Referencia de API — AuditorIA
 
 > Documentación completa de los endpoints del backend de AuditorIA (Next.js API Routes).
 
@@ -9,6 +9,8 @@
 - **Base URL**: `http://localhost:3000` (desarrollo) o tu dominio de producción.
 - **Autenticación**: Todos los endpoints requieren un token JWT de Supabase Auth en el header `Authorization`.
 - **Content-Type**: `application/json` (excepto `/api/extract` que usa `multipart/form-data`).
+- **Latencia típica** (`/api/chat`): 15–25 s (consulta corta); 60–120 s con PDF adjunto.
+- **Timeout del proxy**: 180 s (3 min). Si se agota, n8n puede seguir procesando en segundo plano.
 
 ### Headers comunes
 
@@ -39,10 +41,13 @@ Content-Type: application/json
 |---|---|---|---|
 | `mensaje` | `string` | Sí* | Consulta del usuario (max 4,000 caracteres) |
 | `conversacion_id` | `string (UUID)` | No | ID de conversación existente para continuar |
-| `documento_texto` | `string` | No | Texto extraído de un documento adjunto |
-| `documento_nombre` | `string` | No | Nombre del archivo adjunto |
+| `documento_texto` | `string` | No | Texto extraído (legacy, un archivo) |
+| `documento_nombre` | `string` | No | Nombre del archivo (legacy) |
+| `documentos` | `array` | No | Hasta 5 adjuntos: `{ "nombre", "texto" }` |
 
-> *Al menos uno de `mensaje` o `documento_texto` debe contener texto.
+> *Al menos uno de `mensaje`, `documento_texto` o `documentos` debe contener texto.
+
+El backend concatena adjuntos al mensaje para n8n. La **búsqueda RAG** usa la pregunta (sin el bloque de documento); el **especialista** recibe el texto completo.
 
 **Ejemplo:**
 
@@ -108,7 +113,7 @@ Content-Type: application/json
 | 400 | Mensaje vacío o body inválido | `{"error": "El mensaje no puede estar vacío"}` |
 | 401 | Token inválido o expirado | `{"error": "No autenticado"}` |
 | 500 | Variables de entorno faltantes | `{"error": "Falta configurar N8N_WEBHOOK_URL..."}` |
-| 502 | n8n no responde o error del orquestador | `{"error": "No se pudo conectar con el orquestador"}` |
+| 502 | n8n caído, timeout (>180 s), respuesta vacía o JSON inválido | `{"error": "No se pudo conectar con el orquestador (n8n)", "detail": "..."}` |
 
 ---
 
@@ -363,4 +368,3 @@ SELECT * FROM match_documentos(
 | 422 | No se pudo procesar | Verificar que el archivo tenga contenido |
 | 500 | Error interno | Verificar variables de entorno |
 | 502 | Error del orquestador | Verificar que n8n esté activo |
-]]>
